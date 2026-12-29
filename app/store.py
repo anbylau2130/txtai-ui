@@ -48,8 +48,16 @@ class Store:
                 for h in d.get("chunks", []):
                     self._refs.setdefault(h, set()).add(doc_id)
             if DEFAULT_GROUP not in self.data["groups"]:
-                self.data["groups"][DEFAULT_GROUP] = {"id": DEFAULT_GROUP, "name": "未分组", "parent": None, "time": now()}
+                self.data["groups"][DEFAULT_GROUP] = {"id": DEFAULT_GROUP, "name": "根目录", "parent": None, "time": now()}
                 self._dirty = True
+            # 根目录是唯一的顶层：旧数据中无父分组或父分组失效的都挂到根目录下
+            for gid, g in self.data["groups"].items():
+                if gid == DEFAULT_GROUP:
+                    continue
+                p = g.get("parent")
+                if p is None or p == gid or p not in self.data["groups"]:
+                    g["parent"] = DEFAULT_GROUP
+                    self._dirty = True
             self.save(force=True)
 
     def _touch(self) -> None:
@@ -79,9 +87,10 @@ class Store:
         cur = gid
         while cur in groups and cur not in seen:
             seen.add(cur)
-            names.append(groups[cur]["name"])
+            if cur != DEFAULT_GROUP:  # 根目录不作为路径前缀，保持「订单系统 › 支付模块」这类路径不变
+                names.append(groups[cur]["name"])
             cur = groups[cur].get("parent")
-        return " › ".join(reversed(names)) if names else (gid or "")
+        return " › ".join(reversed(names)) if names else (groups[gid]["name"] if gid in groups else (gid or ""))
 
     def subtree(self, gid: str) -> set[str]:
         """gid 及其全部子孙。"""
@@ -110,8 +119,8 @@ class Store:
             name = (name or "").strip()
             if not name:
                 raise ValueError("分组名称不能为空")
-            parent = parent or None
-            if parent and parent not in self.data["groups"]:
+            parent = parent or DEFAULT_GROUP
+            if parent not in self.data["groups"]:
                 raise ValueError("父分组不存在")
             g = {"id": uid(8), "name": name[:80], "parent": parent, "time": now()}
             if source:
@@ -122,7 +131,7 @@ class Store:
             return g
 
     def update_group(self, gid: str, name: str | None = None, parent: Any = _UNSET) -> dict:
-        """改名 / 移动。parent 不传则保持不变，传 None 表示移到根目录。"""
+        """改名 / 移动。parent 不传则保持不变，传 None 表示移到根目录下。"""
         with self.lock:
             g = self.data["groups"].get(gid)
             if not g:
@@ -132,13 +141,11 @@ class Store:
                 if not name:
                     raise ValueError("分组名称不能为空")
                 g["name"] = name[:80]
-            if parent is not _UNSET:
-                if gid == DEFAULT_GROUP:
-                    raise ValueError("默认分组不能移动")
-                parent = parent or None
-                if parent and parent not in self.data["groups"]:
+            if parent is not _UNSET and gid != DEFAULT_GROUP:
+                parent = parent or DEFAULT_GROUP
+                if parent not in self.data["groups"]:
                     raise ValueError("父分组不存在")
-                if parent and parent in self.subtree(gid):
+                if parent in self.subtree(gid):
                     raise ValueError("不能把分组移动到它自己或它的子分组下")
                 g["parent"] = parent
             self._touch()

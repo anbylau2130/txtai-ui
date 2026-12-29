@@ -59,7 +59,9 @@ export function groupSelect(value, { id = "", exclude } = {}) {
       walk(g.id, depth + 1);
     }
   };
-  walk(null, 0);
+  const root = state.groups.find((g) => g.id === "default");
+  if (root && !skip?.has(root.id)) sel.append(h("option", { value: root.id, selected: root.id === value || null }, root.name));
+  walk("default", 1);
   return sel;
 }
 
@@ -73,9 +75,8 @@ export function descendants(gid) {
 /* ------------------------------------------------------------------ 分组：新建 / 编辑 / 删除 */
 export function dialogGroupNew(parentId = null) {
   const name = h("input", { class: "input", placeholder: "例如：支付模块", maxlength: 80, required: true });
-  const parent = groupSelect(parentId || state.selectedGroup, { id: "parent" });
-  parent.prepend(h("option", { value: "" }, "（根目录）"));
-  if (!parent.value) parent.value = "";
+  const parent = groupSelect(parentId || state.selectedGroup || "default", { id: "parent" });
+  if (!parent.value) parent.value = "default";
   const err = h("div", { class: "form-error" });
   const ok = h("button", { class: "btn btn--primary", onclick: submit }, icon("check"), "创建");
   const m = modal({
@@ -88,10 +89,10 @@ export function dialogGroupNew(parentId = null) {
     err.textContent = "";
     ok.disabled = true;
     try {
-      const g = await api.post("/api/groups", { name: name.value.trim(), parent_id: parent.value || null });
+      const g = await api.post("/api/groups", { name: name.value.trim(), parent_id: parent.value || "default" });
       toast(`已创建分组「${g.name}」`, "ok");
       m.close();
-      if (parent.value) state.expanded.add(parent.value);
+      state.expanded.add(parent.value || "default");
       refresh({ groups: true, stats: true });
     } catch (e) { err.textContent = errMsg(e); ok.disabled = false; }
   }
@@ -99,13 +100,12 @@ export function dialogGroupNew(parentId = null) {
 
 export function dialogGroupEdit(g) {
   const name = h("input", { class: "input", value: g.name, maxlength: 80, required: true });
-  const parent = groupSelect(g.parent, { id: "parent", exclude: g.id });
-  parent.prepend(h("option", { value: "" }, "（根目录）"));
+  const parent = g.id === "default" ? null : groupSelect(g.parent, { id: "parent", exclude: g.id });
   const err = h("div", { class: "form-error" });
   const ok = h("button", { class: "btn btn--primary", onclick: submit }, icon("check"), "保存");
   const m = modal({
     title: "编辑分组",
-    body: [field("名称", name), field("移动到", parent), err],
+    body: [field("名称", name), parent ? field("移动到", parent) : null, err],
     footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
   });
   name.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
@@ -113,7 +113,7 @@ export function dialogGroupEdit(g) {
     err.textContent = "";
     ok.disabled = true;
     try {
-      await api.patch(`/api/groups/${g.id}`, { name: name.value.trim(), move_to: parent.value || "root" });
+      await api.patch(`/api/groups/${g.id}`, parent ? { name: name.value.trim(), move_to: parent.value || "root" } : { name: name.value.trim() });
       toast("已保存", "ok");
       m.close();
       refresh({ groups: true, docs: true });
@@ -127,7 +127,7 @@ export function dialogGroupDelete(g) {
   const radios = h("div", { class: "field" },
     h("label", {}, "其中的文档如何处理？"),
     h("div", { class: "radio-row" },
-      h("label", { class: "radio" }, h("input", { type: "radio", name: "delmode", checked: true, onchange: () => (move = true) }), `移动到${g.parent ? "父分组" : "「未分组」"}（保留 ${g.docs} 个文档）`),
+      h("label", { class: "radio" }, h("input", { type: "radio", name: "delmode", checked: true, onchange: () => (move = true) }), `移动到「${state.groups.find((x) => x.id === g.parent)?.name || "根目录"}」（保留 ${g.docs} 个文档）`),
       h("label", { class: "radio" }, h("input", { type: "radio", name: "delmode", onchange: () => (move = false) }), `一并删除 ${g.docs} 个文档和 ${g.chunks} 个片段`)),
   );
   const ok = h("button", { class: "btn btn--danger", onclick: submit }, icon("trash"), "删除分组");

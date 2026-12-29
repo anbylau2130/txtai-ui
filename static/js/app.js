@@ -98,7 +98,7 @@ async function showApp(me) {
     else { content.replaceChildren(library.el); library.render(); }
   };
   subscribe((keys) => {
-    if (keys.some((k) => ["groups", "stats", "selectedGroup", "sidebarOpen", "theme", "need"].includes(k))) sidebar.render();
+    if (keys.some((k) => ["groups", "stats", "selectedGroup", "expanded", "sidebarOpen", "theme", "need"].includes(k))) sidebar.render();
     if (keys.some((k) => ["groups", "search"].includes(k))) topbar.render();
     if (keys.some((k) => ["view", "search", "docs", "selectedGroup"].includes(k))) renderContent();
     if (keys.includes("preview")) drawer.render();
@@ -139,15 +139,12 @@ async function loadStats() {
   } catch (e) { toast(errMsg(e), "err"); }
 }
 
-let firstGroups = true;
 async function loadGroups() {
   try {
     const r = await api.get("/api/groups");
     const groups = r.groups || [];
-    let expanded = state.expanded;
-    if (firstGroups) { firstGroups = false; expanded = new Set(groups.filter((g) => groups.some((x) => x.parent === g.id)).map((g) => g.id)); }
-    const selected = state.selectedGroup && groups.some((g) => g.id === state.selectedGroup) ? state.selectedGroup : state.selectedGroup === undefined ? null : state.selectedGroup;
-    setState({ groups, expanded, selectedGroup: selected });
+    const selected = state.selectedGroup && groups.some((g) => g.id === state.selectedGroup) ? state.selectedGroup : "default";
+    setState({ groups, selectedGroup: selected });
   } catch (e) { toast(errMsg(e), "err"); }
 }
 

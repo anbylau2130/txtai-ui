@@ -4,6 +4,7 @@ const P = (d) => `<path d="${d}"/>`;
 const ICONS = {
   search: P("M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3"),
   plus: P("M12 5v14M5 12h14"),
+  minus: P("M5 12h14"),
   upload: P("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"),
   note: P("M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"),
   refresh: P("M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"),

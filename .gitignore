@@ -11,3 +11,7 @@ local-projects/
 data/
 models/
 projects/
+
+# 代码图谱本地索引
+.codegraph/
+graphify-out/

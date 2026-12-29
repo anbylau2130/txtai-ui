@@ -80,7 +80,7 @@ function hitCard(r, query, i) {
     h("a", { class: "hit__path", onclick: () => openPreview(r.doc_id, { lines, name: r.name }) }, dir ? h("span", { class: "dir" }, dir) : null, h("span", { class: "file" }, file)),
     lines ? h("span", { class: "hit__lines" }, `L${lines[0]}–${lines[1]}`) : null,
     r.heading ? h("span", { class: "hit__heading", title: r.heading }, r.heading) : null,
-    h("span", { class: "hit__group" }, r.group_path || "未分组"));
+    h("span", { class: "hit__group" }, r.group_path || "根目录"));
   const foot = h("div", { class: "hit__foot" },
     h("button", { class: "btn", onclick: () => openPreview(r.doc_id, { lines, name: r.name }) }, icon("eye", 14), "打开文件"),
     h("button", { class: "btn", onclick: () => copyOrShow(r.text || "") }, icon("copy", 14), "复制"),

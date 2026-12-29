@@ -24,7 +24,7 @@ services:
       # ===== 目录扫描 =====
       - PROJECT_ROOT=/projects
       # 超过该大小（MB）的文件在目录扫描中跳过（会在扫描预览里列出）
-      - SCAN_MAX_MB=2
+      - SCAN_MAX_MB=10
       # ===== 线程：留空自动用满全部核心（N150 = 4）=====
       # - OMP_NUM_THREADS=4
       # ===== 镜像源 / 模型缓存 =====

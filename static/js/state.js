@@ -10,7 +10,7 @@ export const state = {
   user: null,
   stats: null,
   groups: [],
-  selectedGroup: null,
+  selectedGroup: "default",
   expanded: new Set(),
   view: "library", // library | search
   search: { query: "", scope: "__all__", results: null, took: 0, total: 0, loading: false, error: null },

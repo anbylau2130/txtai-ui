@@ -6,52 +6,95 @@ import { groupsTree, setState, state } from "./state.js";
 import { fmtSize, h, kids } from "./util.js";
 
 export function selectGroup(gid) {
-  setState({ selectedGroup: gid, view: "library", sidebarOpen: false, docs: { ...state.docs, page: 1, q: "", selected: new Set() }, search: { ...state.search, scope: gid || "__all__" } });
+  const target = gid || "default";
+  setState({
+    selectedGroup: target, view: "library", sidebarOpen: false,
+    expanded: expandedWithAncestors(target),
+    docs: { ...state.docs, page: 1, q: "", selected: new Set() },
+    search: { ...state.search, scope: target },
+  });
   window.dispatchEvent(new CustomEvent("kb:refresh", { detail: { docs: true } }));
 }
 
 export function Sidebar() {
-  const treeEl = h("div", { class: "tree" });
+  const treeEl = h("div", { class: "tree", role: "tree" });
   const footEl = h("div", { class: "sidebar__foot" });
   const el = h("aside", { class: "sidebar", id: "sidebar" },
     h("div", { class: "brand" },
       h("div", { class: "brand__mark" }, "知"),
       h("div", {}, h("div", { class: "brand__title" }, state.stats?.title || "知识库"), h("div", { class: "brand__sub" }, "TXTAI · LOCAL KB"))),
     treeEl, footEl);
-  return { el, render: () => { treeEl.replaceChildren(...kids(buildTree())); footEl.replaceChildren(...kids(buildFoot())); el.classList.toggle("open", state.sidebarOpen); } };
+  return {
+    el,
+    render: () => {
+      const active = document.activeElement;
+      const focusGid = treeEl.contains(active) ? active.closest("[data-gid]")?.dataset.gid : null;
+      const focusToggle = focusGid && active.classList.contains("tree__toggle");
+      treeEl.replaceChildren(...kids(buildTree()));
+      footEl.replaceChildren(...kids(buildFoot()));
+      el.classList.toggle("open", state.sidebarOpen);
+      if (focusGid) {
+        const row = treeEl.querySelector(`[data-gid="${CSS.escape(focusGid)}"]`);
+        (focusToggle ? row?.querySelector(".tree__toggle") : row)?.focus();
+      } else if (treeEl.contains(active)) {
+        (treeEl.querySelector(".tree__item.active") || treeEl.querySelector(".tree__item"))?.focus();
+      }
+    },
+  };
 }
 
 function buildTree() {
   const byParent = groupsTree();
-  const total = state.stats || {};
-  const items = [h("div", { class: "tree__item" + (state.selectedGroup === null ? " active" : ""), dataset: { kind: "all" }, onclick: () => selectGroup(null), title: "查看全部文档" },
-    h("span", { class: "tree__caret leaf" }, icon("chevron", 12)), h("span", { class: "tree__dot" }),
-    h("span", { class: "tree__name" }, "全部知识库"), h("span", { class: "tree__count" }, total.docs ?? 0))];
-  const walk = (parent, depth) => {
+  // 根目录（default）是唯一顶层，所有分组都挂在它下面；整行可点击选中，有子分组的行前面是 +/−
+  const items = [];
+  const walk = (parent) => {
+    const rows = [];
     for (const g of byParent.get(parent) || []) {
-      const kids = byParent.get(g.id);
+      const hasKids = byParent.has(g.id);
       const open = state.expanded.has(g.id);
-      items.push(h("div", { class: "tree__item" + (state.selectedGroup === g.id ? " active" : ""), dataset: { kind: g.source?.dir ? "dir" : "" }, title: g.path },
-        h("span", { class: "tree__caret" + (open ? " open" : "") + (kids ? "" : " leaf"), onclick: (e) => { e.stopPropagation(); toggle(g.id); } }, icon("chevron", 12)),
+      rows.push(h("div", { class: "tree__item" + (state.selectedGroup === g.id ? " active" : ""), dataset: { gid: g.id, kind: g.source?.dir ? "dir" : "" }, role: "treeitem", "aria-expanded": hasKids ? String(open) : null, tabindex: 0, title: g.path,
+        onclick: () => selectGroup(g.id), onkeydown: enterKey(() => selectGroup(g.id)) },
+        hasKids
+          ? h("button", { type: "button", class: "tree__toggle" + (open ? " open" : ""), "aria-label": open ? `收起「${g.name}」` : `展开「${g.name}」`, onclick: (e) => { e.stopPropagation(); toggle(g.id); } }, icon(open ? "minus" : "plus", 13))
+          : h("span", { class: "tree__toggle placeholder" }),
         h("span", { class: "tree__dot" }),
-        h("span", { class: "tree__name", onclick: () => selectGroup(g.id) }, g.name),
+        h("span", { class: "tree__name" }, g.name),
         h("span", { class: "tree__count" }, g.docs),
         h("span", { class: "tree__actions" },
-          h("button", { class: "tree__btn", title: "新建子分组", onclick: (e) => { e.stopPropagation(); if (!open) toggle(g.id); dialogGroupNew(g.id); } }, icon("plus", 13)),
-          h("button", { class: "tree__btn", title: "更多", onclick: (e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); groupMenu(r.left, r.bottom + 4, g); } }, icon("more", 14)))));
-      if (open) items.push(h("div", { class: "tree__children" }, walk(g.id, depth + 1)));
+          h("button", { type: "button", class: "tree__btn", title: "新建子分组", onclick: (e) => { e.stopPropagation(); if (!open) toggle(g.id); dialogGroupNew(g.id); } }, icon("plus", 13)),
+          h("button", { type: "button", class: "tree__btn", title: "更多", onclick: (e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); groupMenu(r.left, r.bottom + 4, g); } }, icon("more", 14)))));
+      if (open && hasKids) rows.push(h("div", { class: "tree__children" }, walk(g.id)));
     }
-    return items;
+    return rows;
   };
-  walk(null, 0);
-  items.push(h("button", { class: "tree__new", onclick: () => dialogGroupNew(null) }, icon("plus", 14), "新建分组"));
+  items.push(...walk(null));
+  items.push(h("button", { type: "button", class: "tree__new", onclick: () => dialogGroupNew(null) }, icon("plus", 14), "新建分组"));
   return items;
+}
+
+function enterKey(fn) {
+  return (e) => {
+    if (e.target.closest("button, a, input, select, textarea") || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    fn();
+  };
 }
 
 function toggle(gid) {
   const s = new Set(state.expanded);
   s.has(gid) ? s.delete(gid) : s.add(gid);
   setState({ expanded: s });
+}
+
+/** 返回包含 gid 所有祖先的展开集合，保证选中项可见 */
+function expandedWithAncestors(gid) {
+  const s = new Set(state.expanded);
+  let cur = state.groups.find((g) => g.id === gid);
+  while (cur?.parent) {
+    s.add(cur.parent);
+    cur = state.groups.find((g) => g.id === cur.parent);
+  }
+  return s;
 }
 
 export function groupMenu(x, y, g) {
