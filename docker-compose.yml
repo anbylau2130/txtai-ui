@@ -1,0 +1,40 @@
+services:
+  txtai:
+    build: .
+    container_name: txtai
+    ports:
+      - "7860:7860"
+    environment:
+      # ===== 账号密码（请修改）=====
+      - KB_USERNAME=admin
+      - KB_PASSWORD=please-change-me
+      # ===== 嵌入模型 =====
+      - MODEL_NAME=BAAI/bge-small-zh-v1.5
+      # ONNX int8 量化：入库/检索提速，首次启动自动导出（约 1 分钟）。设为 0 关闭
+      - KB_ONNX=1
+      # ===== 云端嵌入 API（可选，默认关闭；开启后文件内容会发送到该服务）=====
+      # - EMBED_BACKEND=openai
+      # - EMBED_API_BASE=https://api.siliconflow.cn/v1
+      # - EMBED_API_KEY=sk-xxxx
+      # - EMBED_API_MODEL=BAAI/bge-m3
+      # - EMBED_API_BATCH=16
+      # ===== 切块参数（token 数；每段落在 [TMIN, TMAX] 之间）=====
+      - CHUNK_TMIN=60
+      - CHUNK_TMAX=450
+      # ===== 目录扫描 =====
+      - PROJECT_ROOT=/projects
+      # 超过该大小（MB）的文件在目录扫描中跳过（会在扫描预览里列出）
+      - SCAN_MAX_MB=2
+      # ===== 线程：留空自动用满全部核心（N150 = 4）=====
+      # - OMP_NUM_THREADS=4
+      # ===== 镜像源 / 模型缓存 =====
+      - HF_ENDPOINT=https://hf-mirror.com
+      - HF_HOME=/models
+      # 模型下载完成后、NAS 不方便联网时可打开，跳过启动时的在线检查
+      # - HF_HUB_OFFLINE=1
+    volumes:
+      - ./data:/data
+      - ./models:/models
+      # ===== 代码目录（只读挂载）=====
+      - ./projects:/projects:ro
+    restart: unless-stopped

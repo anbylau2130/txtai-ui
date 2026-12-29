@@ -1,0 +1,352 @@
+/* 对话框：新建/编辑分组、上传、笔记、目录选择、删除确认、关于/MCP 配置 */
+
+import { api, errMsg } from "./api.js";
+import { icon } from "./icons.js";
+import { copyText, fmtDur, fmtSize, h, kids } from "./util.js";
+import { setState, state } from "./state.js";
+import { toast } from "./toast.js";
+
+let z = 60;
+
+export function modal({ title, body, footer, wide, onClose }) {
+  const closeBtn = h("button", { class: "icon-btn", "aria-label": "关闭", onclick: () => close() }, icon("x", 18));
+  const box = h("div", { class: "modal" + (wide ? " modal--wide" : ""), role: "dialog", "aria-modal": "true" },
+    h("div", { class: "modal__head" }, h("h2", {}, title), closeBtn),
+    h("div", { class: "modal__body" }, body),
+    footer ? h("div", { class: "modal__foot" }, footer) : null);
+  const bg = h("div", { class: "modal-bg", style: { zIndex: ++z }, onclick: (e) => { if (e.target === bg) close(); } }, box);
+  document.getElementById("modal-root").append(bg);
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  window.addEventListener("keydown", onKey, true);
+  const prevFocus = document.activeElement;
+  (box.querySelector("input:not([type=file]),textarea,select") || closeBtn).focus();
+  function close() {
+    window.removeEventListener("keydown", onKey, true);
+    bg.remove();
+    onClose?.();
+    prevFocus?.focus?.();
+  }
+  return { close, el: box };
+}
+
+/** 右键/更多菜单风格的弹出菜单 */
+export function showMenu(x, y, items) {
+  const el = h("div", { class: "menu", style: { position: "fixed", zIndex: 90, left: 0, top: 0 } },
+    items.filter(Boolean).map((it) => it === "-" ? h("div", { class: "menu__sep" }) :
+      h("button", { class: "menu__item" + (it.danger ? " danger" : ""), onclick: () => { dismiss(); it.onClick?.(); } }, icon(it.icon || "chevron", 14), it.label)));
+  document.body.append(el);
+  const r = el.getBoundingClientRect();
+  el.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
+  el.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
+  const dismiss = () => { el.remove(); window.removeEventListener("pointerdown", outside, true); window.removeEventListener("keydown", esc, true); };
+  const outside = (e) => { if (!el.contains(e.target)) dismiss(); };
+  const esc = (e) => { if (e.key === "Escape") dismiss(); };
+  setTimeout(() => { window.addEventListener("pointerdown", outside, true); window.addEventListener("keydown", esc, true); }, 0);
+}
+
+export function refresh(what = { groups: true, docs: true, stats: true }) {
+  window.dispatchEvent(new CustomEvent("kb:refresh", { detail: what }));
+}
+
+/* ------------------------------------------------------------------ 分组选择器 */
+export function groupSelect(value, { id = "", exclude } = {}) {
+  const sel = h("select", { class: "select", id, name: "group_id" });
+  const skip = exclude ? new Set([exclude, ...descendants(exclude)]) : null;
+  const walk = (parent, depth) => {
+    const kids = state.groups.filter((g) => g.parent === parent && !skip?.has(g.id)).sort((a, b) => a.name.localeCompare(b.name, "zh"));
+    for (const g of kids) {
+      sel.append(h("option", { value: g.id, selected: g.id === value || null }, "\u00a0".repeat(depth * 2) + g.name));
+      walk(g.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return sel;
+}
+
+export function descendants(gid) {
+  const out = [];
+  const walk = (p) => state.groups.filter((g) => g.parent === p).forEach((g) => { out.push(g.id); walk(g.id); });
+  walk(gid);
+  return out;
+}
+
+/* ------------------------------------------------------------------ 分组：新建 / 编辑 / 删除 */
+export function dialogGroupNew(parentId = null) {
+  const name = h("input", { class: "input", placeholder: "例如：支付模块", maxlength: 80, required: true });
+  const parent = groupSelect(parentId || state.selectedGroup, { id: "parent" });
+  parent.prepend(h("option", { value: "" }, "（根目录）"));
+  if (!parent.value) parent.value = "";
+  const err = h("div", { class: "form-error" });
+  const ok = h("button", { class: "btn btn--primary", onclick: submit }, icon("check"), "创建");
+  const m = modal({
+    title: "新建分组",
+    body: [field("名称", name), field("父分组", parent, "分组可以嵌套；检索父分组时会包含其所有子分组。"), err],
+    footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
+  });
+  name.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+  async function submit() {
+    err.textContent = "";
+    ok.disabled = true;
+    try {
+      const g = await api.post("/api/groups", { name: name.value.trim(), parent_id: parent.value || null });
+      toast(`已创建分组「${g.name}」`, "ok");
+      m.close();
+      if (parent.value) state.expanded.add(parent.value);
+      refresh({ groups: true, stats: true });
+    } catch (e) { err.textContent = errMsg(e); ok.disabled = false; }
+  }
+}
+
+export function dialogGroupEdit(g) {
+  const name = h("input", { class: "input", value: g.name, maxlength: 80, required: true });
+  const parent = groupSelect(g.parent, { id: "parent", exclude: g.id });
+  parent.prepend(h("option", { value: "" }, "（根目录）"));
+  const err = h("div", { class: "form-error" });
+  const ok = h("button", { class: "btn btn--primary", onclick: submit }, icon("check"), "保存");
+  const m = modal({
+    title: "编辑分组",
+    body: [field("名称", name), field("移动到", parent), err],
+    footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
+  });
+  name.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+  async function submit() {
+    err.textContent = "";
+    ok.disabled = true;
+    try {
+      await api.patch(`/api/groups/${g.id}`, { name: name.value.trim(), move_to: parent.value || "root" });
+      toast("已保存", "ok");
+      m.close();
+      refresh({ groups: true, docs: true });
+    } catch (e) { err.textContent = errMsg(e); ok.disabled = false; }
+  }
+}
+
+export function dialogGroupDelete(g) {
+  const kids = descendants(g.id).length;
+  let move = true;
+  const radios = h("div", { class: "field" },
+    h("label", {}, "其中的文档如何处理？"),
+    h("div", { class: "radio-row" },
+      h("label", { class: "radio" }, h("input", { type: "radio", name: "delmode", checked: true, onchange: () => (move = true) }), `移动到${g.parent ? "父分组" : "「未分组」"}（保留 ${g.docs} 个文档）`),
+      h("label", { class: "radio" }, h("input", { type: "radio", name: "delmode", onchange: () => (move = false) }), `一并删除 ${g.docs} 个文档和 ${g.chunks} 个片段`)),
+  );
+  const ok = h("button", { class: "btn btn--danger", onclick: submit }, icon("trash"), "删除分组");
+  const m = modal({
+    title: `删除分组「${g.name}」`,
+    body: [kids ? h("p", { class: "muted" }, `该分组下还有 ${kids} 个子分组，会一并删除。`) : null, radios],
+    footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
+  });
+  async function submit() {
+    ok.disabled = true;
+    try {
+      const r = await api.del(`/api/groups/${g.id}${move ? `?move_docs_to=${g.parent || "default"}` : ""}`);
+      toast(move ? "已删除分组，文档已移动" : `已删除分组及 ${r.deleted_docs} 个文档`, "ok");
+      m.close();
+      if (state.selectedGroup && (state.selectedGroup === g.id || descendants(g.id).includes(state.selectedGroup))) setState({ selectedGroup: null, view: "library" });
+      refresh();
+    } catch (e) { toast(errMsg(e), "err"); ok.disabled = false; }
+  }
+}
+
+/* ------------------------------------------------------------------ 上传 */
+export function dialogUpload() {
+  const groupId = state.selectedGroup;
+  const input = h("input", { type: "file", multiple: true, accept: ACCEPT });
+  const zone = h("label", { class: "dropzone" }, icon("upload", 22), h("div", {}, "把文件拖到这里，或点击选择"), h("div", { class: "muted", style: { fontSize: 12, marginTop: 4 } }, "txt / md / pdf / docx / 各类代码文件，可多选"), input);
+  const list = h("div", { class: "filelist" });
+  const group = groupSelect(groupId);
+  const total = h("span", { class: "muted" });
+  const ok = h("button", { class: "btn btn--primary", onclick: submit, disabled: true }, icon("upload"), "开始入库");
+  const m = modal({ title: "上传文档", body: [zone, list, total, field("入库到分组", group)], footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok] });
+  let files = [];
+  const limits = state.stats?.limits || {};
+  const rate = state.stats?.rate;
+  const est = (f) => (rate ? fmtDur(Math.round(f.size / 900 / rate)) : null);
+  function render() {
+    list.replaceChildren(...files.map((f, i) => {
+      const large = f.size > (limits.large_mb || 1) * 1048576;
+      return h("div", { class: "f" + (large ? " large" : ""), title: f.name },
+        h("span", {}, f.name), h("span", { class: "sz" }, fmtSize(f.size)),
+        large ? h("span", { class: "est" }, `约 ${Math.max(1, Math.round(f.size / 900))} 段${est(f) ? "，" + est(f) : ""}`) : h("button", { class: "icon-btn", style: { width: 26, height: 26 }, onclick: () => { files.splice(i, 1); render(); } }, icon("x", 14)));
+    }));
+    total.textContent = files.length ? `共 ${files.length} 个文件，${fmtSize(files.reduce((s, f) => s + f.size, 0))}${rate ? "" : "（首次入库后才能估算耗时）"}` : "";
+    ok.disabled = !files.length;
+  }
+  const add = (list0) => {
+    for (const f of list0) if (!files.some((x) => x.name === f.name && x.size === f.size)) files.push(f);
+    render();
+  };
+  input.addEventListener("change", () => { add([...input.files]); input.value = ""; });
+  zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
+  zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+  zone.addEventListener("drop", (e) => { e.preventDefault(); zone.classList.remove("over"); add([...e.dataTransfer.files]); });
+  async function submit() {
+    ok.disabled = true;
+    try {
+      const job = await api.upload(files, group.value);
+      toast("已加入后台任务，入库期间可以继续使用", "ok");
+      window.dispatchEvent(new CustomEvent("kb:job", { detail: job }));
+      m.close();
+    } catch (e) { toast(errMsg(e), "err"); ok.disabled = false; }
+  }
+}
+
+const ACCEPT = [".txt", ".md", ".markdown", ".rst", ".pdf", ".docx", ".cs", ".razor", ".json", ".xml", ".config", ".yaml", ".yml", ".sql", ".sh", ".ps1", ".py", ".js", ".ts", ".tsx", ".jsx", ".vue", ".java", ".kt", ".go", ".c", ".h", ".cpp", ".rs", ".php", ".rb", ".swift", ".css", ".scss", ".html", ".htm"].join(",");
+
+/* ------------------------------------------------------------------ 笔记 */
+export function dialogNote() {
+  const name = h("input", { class: "input", placeholder: "标题（可选）", maxlength: 120 });
+  const text = h("textarea", { class: "textarea", placeholder: "粘贴或输入文本内容，支持 Markdown 标题、列表、代码块…", required: true });
+  const group = groupSelect(state.selectedGroup);
+  const err = h("div", { class: "form-error" });
+  const ok = h("button", { class: "btn btn--primary", onclick: submit, disabled: true }, icon("check"), "保存并入库");
+  const m = modal({ title: "添加笔记", body: [h("div", { class: "notebox" }, field("标题", name), field("内容", text)), field("入库到分组", group), err], footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok], wide: true });
+  text.addEventListener("input", () => (ok.disabled = !text.value.trim()));
+  async function submit() {
+    ok.disabled = true;
+    try {
+      const job = await api.post("/api/ingest/note", { name: name.value.trim(), text: text.value, group_id: group.value });
+      toast("笔记已加入入库队列", "ok");
+      window.dispatchEvent(new CustomEvent("kb:job", { detail: job }));
+      m.close();
+    } catch (e) { err.textContent = errMsg(e); ok.disabled = false; }
+  }
+  setTimeout(() => text.focus(), 30);
+}
+
+/* ------------------------------------------------------------------ 目录扫描 */
+export function dialogScan() {
+  let path = "";
+  let preview = null;
+  const crumbs = h("div", { class: "picker__crumbs" });
+  const listEl = h("div", { class: "picker__list" });
+  const info = h("div", { class: "picker__info" });
+  const name = h("input", { class: "input", placeholder: "留空则使用目录名", maxlength: 80 });
+  const group = groupSelect(state.selectedGroup);
+  const ok = h("button", { class: "btn btn--primary", onclick: submit, disabled: true }, icon("folderScan"), "开始扫描并入库");
+  const m = modal({
+    title: "扫描项目目录", wide: true,
+    body: [h("div", { class: "picker" }, h("div", { class: "picker__nav" }, crumbs, listEl), info), field("分组名称", name, "扫描结果放进这个分组；以后可一键重新扫描，只会处理变化的文件。"), field("父分组", group)],
+    footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
+  });
+  async function navigate(p) {
+    path = p;
+    name.value = p ? p.split("/").pop() : "";
+    crumbs.replaceChildren(...renderCrumbs());
+    listEl.replaceChildren(h("div", { class: "muted", style: { padding: 10 } }, "加载中…"));
+    info.replaceChildren();
+    ok.disabled = true;
+    try {
+      const [dirs, pv] = await Promise.all([api.get(`/api/projects/dirs?path=${encodeURIComponent(p)}`), api.get(`/api/projects/preview?path=${encodeURIComponent(p)}`)]);
+      preview = pv;
+      listEl.replaceChildren(...kids([
+        p ? h("div", { class: "dir up", onclick: () => navigate(p.split("/").slice(0, -1).join("/")) }, icon("up", 16), "返回上级") : null,
+        dirs.dirs.length ? dirs.dirs.map((d) => h("div", { class: "dir", onclick: () => navigate(d.path) }, icon("folder", 16), d.name, h("span", { class: "muted", style: { marginLeft: "auto", fontFamily: "var(--font-mono)", fontSize: 11 } }, "▸"))) : h("div", { class: "muted", style: { padding: 10 } }, p ? "没有子目录" : "项目根目录下没有子目录（请检查 projects 挂载）"),
+      ]));
+      info.replaceChildren(...kids(renderInfo(pv)));
+      ok.disabled = !(pv.files > 0);
+    } catch (e) {
+      listEl.replaceChildren(h("div", { class: "form-error", style: { padding: 10 } }, errMsg(e)));
+    }
+  }
+  function renderCrumbs() {
+    const root = state.stats?.project_root || "/projects";
+    const parts = path.split("/").filter(Boolean);
+    return [h("a", { onclick: () => navigate("") }, root), ...parts.flatMap((part, i) => [h("span", { class: "sep" }, "/"), h("a", { onclick: () => navigate(parts.slice(0, i + 1).join("/")) }, part)])];
+  }
+  function renderInfo(pv) {
+    const rate = state.stats?.rate;
+    const secs = pv.est_seconds ?? (rate ? Math.round(pv.est_chunks / rate) : null);
+    return [
+      h("div", { class: "big" }, pv.files, h("span", { style: { fontSize: 13, fontFamily: "var(--font-ui)", fontWeight: 400, color: "var(--ink-3)", marginLeft: 8 } }, "个文件待入库")),
+      h("dl", {},
+        h("dt", {}, "目录"), h("dd", {}, pv.name), h("dt", {}, "总大小"), h("dd", {}, fmtSize(pv.bytes)),
+        h("dt", {}, "预计片段"), h("dd", {}, `约 ${pv.est_chunks} 段`),
+        h("dt", {}, "预计耗时"), h("dd", {}, secs != null ? fmtDur(secs) || `${secs} 秒` : rate == null ? "首次入库后可估算" : "—"),
+        h("dt", {}, "规则跳过"), h("dd", {}, `${pv.skipped_rules} 个（锁文件、压缩文件等）`),
+        h("dt", {}, `超过 ${pv.limit_mb}MB`), h("dd", {}, `${pv.skipped_large_count} 个未入库`)),
+      pv.skipped_large_count ? h("details", {}, h("summary", {}, "查看被跳过的大文件"), h("ul", {}, pv.skipped_large.map((x) => h("li", {}, x)), pv.skipped_large_count > pv.skipped_large.length ? h("li", { class: "muted" }, `… 以及其他 ${pv.skipped_large_count - pv.skipped_large.length} 个`) : null)) : null,
+    ];
+  }
+  async function submit() {
+    ok.disabled = true;
+    try {
+      const job = await api.post("/api/ingest/scan", { path, name: name.value.trim() || null, parent_id: group.value || null });
+      toast("扫描任务已开始，进度见右下角", "ok");
+      window.dispatchEvent(new CustomEvent("kb:job", { detail: job }));
+      m.close();
+    } catch (e) { toast(errMsg(e), "err"); ok.disabled = false; }
+  }
+  navigate("");
+}
+
+export function dialogRescan(g, force = false) {
+  const dir = g.source?.dir;
+  const m = modal({
+    title: force ? "全量重建此分组" : "重新扫描目录",
+    body: [h("p", { style: { margin: "0 0 10px" } }, `目录：`, h("code", { class: "mono" }, dir)),
+      h("p", { class: "muted", style: { margin: 0 } }, force ? "忽略缓存，重新处理全部文件。用于排查问题时。" : "只会处理新增或内容有变化的文件，其余直接复用已有向量；目录里已删除的文件会从知识库移除。")],
+    footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), h("button", { class: "btn btn--primary", onclick: async () => { try { const job = await api.post("/api/ingest/scan", { group_id: g.id, force }); window.dispatchEvent(new CustomEvent("kb:job", { detail: job })); toast("已开始，进度见右下角", "ok"); m.close(); } catch (e) { toast(errMsg(e), "err"); } } }, icon("refresh"), "开始")],
+  });
+}
+
+/* ------------------------------------------------------------------ 重建索引 / 关于 */
+export function dialogReindex() {
+  const m = modal({
+    title: "重建向量索引",
+    body: [h("p", { style: { margin: "0 0 10px" } }, "只补齐缺失的向量；切换嵌入模型后需要执行一次。已有的片段若向量仍在则不会重算。"),
+      h("div", { class: "warnbox" }, "耗时与需要重新编码的片段数成正比，期间可以继续检索。")],
+    footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"),
+      h("button", { class: "btn", onclick: async () => { m.close(); try { const job = await api.post("/api/reindex", { force: true }); window.dispatchEvent(new CustomEvent("kb:job", { detail: job })); toast("已开始全量重建", "ok"); } catch (e) { toast(errMsg(e), "err"); } } }, "全量重建"),
+      h("button", { class: "btn btn--primary", onclick: async () => { m.close(); try { const job = await api.post("/api/reindex", { force: false }); window.dispatchEvent(new CustomEvent("kb:job", { detail: job })); toast("已开始", "ok"); } catch (e) { toast(errMsg(e), "err"); } } }, "补齐缺失")],
+  });
+}
+
+export function dialogAbout() {
+  const s = state.stats || {};
+  const origin = location.origin;
+  const pass = "••••••";
+  const snippets = {
+    json: JSON.stringify({ mcpServers: { "txtai-kb": { url: `${origin}/mcp`, headers: { Authorization: `Bearer ${pass}` } } } }, null, 2),
+    claude: `claude mcp add --transport http txtai-kb ${origin}/mcp --header "Authorization: Bearer ${pass}"`,
+    curl: `curl -u admin:${pass} -X POST ${origin}/api/search \\\n  -H "Content-Type: application/json" \\\n  -d '{"query":"支付超时怎么处理","limit":5}'`,
+  };
+  const pre = h("pre", {}, snippets.json);
+  const tabs = h("div", { class: "tabs" });
+  for (const [k, label] of [["json", "通用 JSON"], ["claude", "Claude Code"], ["curl", "curl 调用 REST"]]) {
+    const b = h("button", { class: k === "json" ? "on" : "", onclick: () => { pre.textContent = snippets[k]; tabs.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); } }, label);
+    tabs.append(b);
+  }
+  const body = h("div", { class: "about" },
+    h("dl", {},
+      h("dt", {}, "嵌入后端"), h("dd", {}, s.backend || "—"),
+      h("dt", {}, "片段 / 文档"), h("dd", {}, `${s.chunks ?? 0} / ${s.docs ?? 0}`),
+      h("dt", {}, "编码速度"), h("dd", {}, s.rate ? `${s.rate.toFixed(1)} 段/秒` : "尚未测得"),
+      h("dt", {}, "版本"), h("dd", {}, s.version || "")),
+    h("div", { class: "copyrow" }, h("b", {}, "MCP 服务（给其他大模型用）"), h("span", { class: "muted mono" }, `${origin}/mcp`)),
+    h("p", { class: "muted", style: { margin: "0 0 8px", fontSize: 12 } }, "在 Cursor / Cherry Studio / Claude Code / Cline 等客户端中添加：传输方式选 Streamable HTTP，地址如上，请求头 Authorization: Bearer <你的 KB_PASSWORD>。提供 4 个工具：kb_search、kb_list_groups、kb_list_documents、kb_read_document。"),
+    tabs,
+    h("div", { class: "copyrow" }, h("span", { class: "muted", style: { fontSize: 12 } }, "把 •••••• 替换成 KB_PASSWORD"),
+      h("button", { class: "btn btn--sm", onclick: async () => { if (await copyText(pre.textContent)) toast("已复制", "ok"); else dialogManualCopy(pre.textContent); } }, icon("copy", 14), "复制")),
+    pre,
+  );
+  modal({ title: "关于 / 接入", body, wide: true, footer: [h("button", { class: "btn", onclick: () => close() }, "关闭")] });
+  function close() { document.querySelector(".modal-bg:last-of-type .icon-btn")?.click(); }
+}
+
+/** 无 Clipboard API 时（http 访问）的手动复制框 */
+export function dialogManualCopy(text) {
+  const ta = h("textarea", { class: "textarea", readonly: true, style: { minHeight: 160, fontFamily: "var(--font-mono)", fontSize: 12 } }, text);
+  const m = modal({ title: "请按 Ctrl+C 复制", body: [h("p", { class: "muted", style: { margin: "0 0 8px", fontSize: 12 } }, "当前通过 http 访问，浏览器不提供剪贴板接口，已为你全选内容。"), ta], footer: [h("button", { class: "btn", onclick: () => m.close() }, "关闭")] });
+  setTimeout(() => { ta.focus(); ta.select(); }, 30);
+}
+
+/** 复制：优先 Clipboard API，不可用时弹手动复制框 */
+export async function copyOrShow(text) {
+  if (await copyText(text)) toast("已复制", "ok");
+  else dialogManualCopy(text);
+}
+
+function field(label, control, hint) {
+  return h("div", { class: "field" }, h("label", {}, label), control, hint ? h("div", { class: "hint" }, hint) : null);
+}

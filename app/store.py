@@ -1,0 +1,270 @@
+"""注册表：分组树 + 文档元数据 + 片段引用关系。
+
+全部常驻内存；任何修改都会标记 dirty，由 save() 原子写盘（临时文件 + rename）。
+片段用内容哈希标识，相同片段可被多个文档引用，引用计数归零的哈希由调用方从向量索引中删除。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from .util import now, uid
+
+VERSION = 2
+DEFAULT_GROUP = "default"
+_SEPS = ("›", "/", ">", "»", "->")
+_UNSET = object()
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.RLock()
+        self._last_save = 0.0
+        self._dirty = False
+        self.data: dict[str, Any] = {"version": VERSION, "encoder": None, "groups": {}, "docs": {}, "rates": {}}
+        self._refs: dict[str, set[str]] = {}  # 片段哈希 -> 引用它的文档 id
+        self.load()
+
+    # ------------------------------------------------------------------ 持久化
+    def load(self) -> None:
+        with self.lock:
+            if self.path.exists():
+                try:
+                    data = json.loads(self.path.read_text("utf-8"))
+                except (OSError, ValueError) as e:
+                    bad = self.path.with_name(f"{self.path.stem}.corrupt-{int(time.time())}.json")
+                    self.path.rename(bad)
+                    raise RuntimeError(f"kb.json 已损坏，原文件保存在 {bad}") from e
+                if isinstance(data, dict) and isinstance(data.get("docs"), dict) and isinstance(data.get("groups"), dict):
+                    self.data.update({k: data[k] for k in ("version", "encoder", "groups", "docs", "rates") if k in data})
+            self._refs.clear()
+            for doc_id, d in self.data["docs"].items():
+                for h in d.get("chunks", []):
+                    self._refs.setdefault(h, set()).add(doc_id)
+            if DEFAULT_GROUP not in self.data["groups"]:
+                self.data["groups"][DEFAULT_GROUP] = {"id": DEFAULT_GROUP, "name": "未分组", "parent": None, "time": now()}
+                self._dirty = True
+            self.save(force=True)
+
+    def _touch(self) -> None:
+        self._dirty = True
+
+    def save(self, force: bool = False) -> None:
+        """force=False 时最多每 2 秒写一次（入库任务中频繁更新用）。"""
+        with self.lock:
+            if not self._dirty and not force:
+                return
+            if not force and time.time() - self._last_save < 2.0:
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(json.dumps(self.data, ensure_ascii=False, separators=(",", ":")), "utf-8")
+            os.replace(tmp, self.path)
+            self._dirty, self._last_save = False, time.time()
+
+    # ------------------------------------------------------------------ 分组
+    def group(self, gid: str | None) -> dict | None:
+        return self.data["groups"].get(gid) if gid else None
+
+    def group_path(self, gid: str | None) -> str:
+        groups = self.data["groups"]
+        names: list[str] = []
+        seen: set[str] = set()
+        cur = gid
+        while cur in groups and cur not in seen:
+            seen.add(cur)
+            names.append(groups[cur]["name"])
+            cur = groups[cur].get("parent")
+        return " › ".join(reversed(names)) if names else (gid or "")
+
+    def subtree(self, gid: str) -> set[str]:
+        """gid 及其全部子孙。"""
+        out = {gid}
+        for k, v in self.data["groups"].items():
+            p = v.get("parent")
+            while p and p not in out:
+                p = self.data["groups"].get(p, {}).get("parent")
+            if p:
+                out.add(k)
+        return out
+
+    def subtree_up(self, gid: str | None) -> list[str]:
+        """gid 及其全部祖先（自下而上），用于把文档数向上汇总。"""
+        out: list[str] = []
+        seen: set[str] = set()
+        cur = gid
+        while cur and cur in self.data["groups"] and cur not in seen:
+            seen.add(cur)
+            out.append(cur)
+            cur = self.data["groups"][cur].get("parent")
+        return out
+
+    def create_group(self, name: str, parent: str | None = None, source: dict | None = None) -> dict:
+        with self.lock:
+            name = (name or "").strip()
+            if not name:
+                raise ValueError("分组名称不能为空")
+            parent = parent or None
+            if parent and parent not in self.data["groups"]:
+                raise ValueError("父分组不存在")
+            g = {"id": uid(8), "name": name[:80], "parent": parent, "time": now()}
+            if source:
+                g["source"] = source
+            self.data["groups"][g["id"]] = g
+            self._touch()
+            self.save(force=True)
+            return g
+
+    def update_group(self, gid: str, name: str | None = None, parent: Any = _UNSET) -> dict:
+        """改名 / 移动。parent 不传则保持不变，传 None 表示移到根目录。"""
+        with self.lock:
+            g = self.data["groups"].get(gid)
+            if not g:
+                raise ValueError("分组不存在")
+            if name is not None:
+                name = name.strip()
+                if not name:
+                    raise ValueError("分组名称不能为空")
+                g["name"] = name[:80]
+            if parent is not _UNSET:
+                if gid == DEFAULT_GROUP:
+                    raise ValueError("默认分组不能移动")
+                parent = parent or None
+                if parent and parent not in self.data["groups"]:
+                    raise ValueError("父分组不存在")
+                if parent and parent in self.subtree(gid):
+                    raise ValueError("不能把分组移动到它自己或它的子分组下")
+                g["parent"] = parent
+            self._touch()
+            self.save(force=True)
+            return g
+
+    def delete_group(self, gid: str, move_docs_to: str | None = None) -> tuple[list[dict], list[str]]:
+        """删除分组（含子孙）。move_docs_to 为空时其中的文档一并删除。
+
+        返回 (被删除的文档记录, 因此不再被任何文档引用的片段哈希)，由调用方清理向量与文件。
+        """
+        with self.lock:
+            if gid == DEFAULT_GROUP:
+                raise ValueError("默认分组不能删除")
+            if gid not in self.data["groups"]:
+                raise ValueError("分组不存在")
+            if move_docs_to and move_docs_to not in self.data["groups"]:
+                raise ValueError("目标分组不存在")
+            ids = self.subtree(gid)
+            removed: list[dict] = []
+            orphans: list[str] = []
+            for doc_id, d in list(self.data["docs"].items()):
+                if d.get("group") not in ids:
+                    continue
+                if move_docs_to:
+                    d["group"] = move_docs_to
+                else:
+                    removed.append(d)
+                    orphans.extend(self.remove_doc(doc_id))
+            for k in ids:
+                self.data["groups"].pop(k, None)
+            self._touch()
+            self.save(force=True)
+            return removed, orphans
+
+    def list_groups(self) -> list[dict]:
+        """扁平列表 + 每组直接包含的文档数 / 片段数。"""
+        counts: dict[str, list[int]] = {}
+        for d in self.data["docs"].values():
+            c = counts.setdefault(d.get("group"), [0, 0])
+            c[0] += 1
+            c[1] += len(d.get("chunks", []))
+        out = []
+        for gid, g in self.data["groups"].items():
+            c = counts.get(gid, [0, 0])
+            out.append({**g, "path": self.group_path(gid), "docs": c[0], "chunks": c[1]})
+        return out
+
+    @staticmethod
+    def _norm(s: str) -> str:
+        for sep in _SEPS:
+            s = s.replace(sep, "/")
+        return "/".join(p.strip().lower() for p in s.split("/") if p.strip())
+
+    def resolve_group(self, ref: str) -> str | None:
+        """按 id / 完整路径 / 唯一名称解析分组（给 MCP 和 API 用）。"""
+        with self.lock:
+            groups = self.data["groups"]
+            if ref in groups:
+                return ref
+            want = self._norm(ref)
+            for gid in groups:
+                if self._norm(self.group_path(gid)) == want:
+                    return gid
+            hits = [gid for gid, g in groups.items() if g["name"].strip().lower() == want]
+            return hits[0] if len(hits) == 1 else None
+
+    # ------------------------------------------------------------------ 文档
+    def doc(self, doc_id: str) -> dict | None:
+        return self.data["docs"].get(doc_id)
+
+    def docs_in(self, groups: set[str] | None = None) -> list[dict]:
+        with self.lock:
+            if not groups:
+                return list(self.data["docs"].values())
+            return [d for d in self.data["docs"].values() if d.get("group") in groups]
+
+    def has_chunk(self, h: str) -> bool:
+        return h in self._refs
+
+    def docs_for_chunk(self, h: str) -> set[str]:
+        return self._refs.get(h, set())
+
+    @property
+    def chunk_count(self) -> int:
+        return len(self._refs)
+
+    def _unref(self, doc_id: str, hashes: list[str]) -> list[str]:
+        orphans = []
+        for h in hashes:
+            s = self._refs.get(h)
+            if s:
+                s.discard(doc_id)
+                if not s:
+                    del self._refs[h]
+                    orphans.append(h)
+        return orphans
+
+    def add_doc(self, doc: dict, hashes: list[str]) -> None:
+        with self.lock:
+            self.data["docs"][doc["id"]] = doc
+            for h in hashes:
+                self._refs.setdefault(h, set()).add(doc["id"])
+            self._touch()
+
+    def remove_doc(self, doc_id: str) -> list[str]:
+        """从注册表移除文档，返回因此不再被引用的片段哈希。"""
+        with self.lock:
+            d = self.data["docs"].pop(doc_id, None)
+            if not d:
+                return []
+            orphans = self._unref(doc_id, d.get("chunks", []))
+            self._touch()
+            return orphans
+
+    def remove_docs(self, doc_ids: list[str]) -> list[str]:
+        orphans: list[str] = []
+        for doc_id in doc_ids:
+            orphans.extend(self.remove_doc(doc_id))
+        return orphans
+
+    def set_rate(self, encoder: str, chunks_per_sec: float) -> None:
+        with self.lock:
+            self.data.setdefault("rates", {})[encoder] = {"cps": round(chunks_per_sec, 3), "at": now()}
+            self._touch()
+
+    def rate(self, encoder: str) -> float | None:
+        r = self.data.get("rates", {}).get(encoder)
+        return r["cps"] if r else None

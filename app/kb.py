@@ -1,0 +1,545 @@
+"""知识库服务：分组、文档入库（上传 / 笔记 / 目录增量扫描）、删除、预览、检索、统计。
+
+所有「注册表 + 向量索引」的成对修改都在 self._write 锁内完成；耗时的人工智能编码按小批次进行，
+每批之间释放锁，因此入库期间检索和删除最多等待一个批次的时间。
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import logging
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from .chunking import ALL_EXTS, BINARY_DOC_EXTS, chunk_text, decode_bytes, detect_kind, extract_text, normalize
+from .config import Config
+from .engine import Engine
+from .jobs import Cancelled, Job, JobManager
+from .store import DEFAULT_GROUP, _UNSET, Store
+from .util import dir_size, now, safe_filename, uid
+
+log = logging.getLogger("kb")
+MB = 1024 * 1024
+AVG_CHUNK_TOKENS = 300
+
+
+def file_sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def est_chunks_from_bytes(size: int) -> int:
+    """粗估片段数：UTF-8 下中文 3 字节≈1 token，ASCII 3 字符≈1 token，故 tokens ≈ bytes/3。"""
+    return max(1, round(size / 3 / AVG_CHUNK_TOKENS))
+
+
+class KnowledgeBase:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.store = Store(cfg.data_dir / "kb.json")
+        self.engine = Engine(cfg, self.store)
+        self.jobs = JobManager()
+        self._write = threading.RLock()
+        self._last_engine_save = 0.0
+
+    # ================================================================== 启动
+    def start(self) -> None:
+        self._archive_legacy()
+        self.engine.start()
+        if self.engine.need_rebuild:
+            log.warning("检测到缺失向量，自动提交重建任务")
+            self.submit_rebuild()
+        else:
+            self.engine.save()
+
+    def _archive_legacy(self) -> None:
+        """旧版（Gradio 版）数据与新版格式不兼容：整体移入 legacy-<时间>/ 保留，不删除。"""
+        d = self.cfg.data_dir
+        if not ((d / "documents.json").exists() or (d / "groups.json").exists()):
+            return
+        dest = d / f"legacy-{time.strftime('%Y%m%d-%H%M%S')}"
+        dest.mkdir(parents=True, exist_ok=True)
+        for name in ("documents.json", "groups.json", "index", "uploads"):
+            src = d / name
+            if src.exists():
+                shutil.move(str(src), str(dest / name))
+        log.warning("检测到旧版数据，已整体移入 %s（确认无误后可手动删除）", dest)
+
+    # ================================================================== 分组
+    def group_counts(self) -> dict[str, dict[str, int]]:
+        """每个分组（含子孙）的文档数 / 片段数。"""
+        counts: dict[str, dict[str, int]] = {gid: {"docs": 0, "chunks": 0} for gid in self.store.data["groups"]}
+        for d in self.store.data["docs"].values():
+            for gid in self.store.subtree_up(d.get("group")):
+                if gid in counts:
+                    counts[gid]["docs"] += 1
+                    counts[gid]["chunks"] += len(d.get("chunks", []))
+        return counts
+
+    def groups(self) -> list[dict]:
+        counts = self.group_counts()
+        return [{**g, **counts.get(g["id"], {"docs": 0, "chunks": 0})} for g in self.store.list_groups()]
+
+    def create_group(self, name: str, parent_id: str | None = None, source: dict | None = None) -> dict:
+        return self.store.create_group(name, parent_id, source)
+
+    def update_group(self, gid: str, name: str | None = None, parent: Any = _UNSET) -> dict:
+        return self.store.update_group(gid, name, parent)
+
+    def delete_group(self, gid: str, move_docs_to: str | None = None) -> dict:
+        with self._write:
+            docs, orphans = self.store.delete_group(gid, move_docs_to)
+            self.engine.remove(orphans)
+            self.engine.save()
+        for d in docs:
+            self._delete_files(d)
+        return {"deleted_docs": len(docs), "removed_chunks": len(orphans)}
+
+    # ================================================================== 文档
+    def documents(
+        self, group_id: str | None = None, q: str | None = None, kind: str | None = None,
+        sort: str = "time", desc: bool = True, page: int = 1, page_size: int = 50,
+    ) -> dict:
+        groups = self.store.subtree(group_id) if group_id else None
+        items = self.store.docs_in(groups)
+        q = (q or "").strip().lower()
+        if q:
+            items = [d for d in items if q in d.get("name", "").lower() or q in (d.get("heading") or "").lower()]
+        if kind:
+            items = [d for d in items if d.get("kind") == kind]
+        key = {
+            "name": lambda d: d.get("name", "").lower(),
+            "time": lambda d: d.get("time", ""),
+            "size": lambda d: d.get("size", 0),
+            "chunks": lambda d: len(d.get("chunks", [])),
+        }.get(sort, lambda d: d.get("time", ""))
+        items.sort(key=key, reverse=desc if sort != "name" else False)
+        total = len(items)
+        start = (max(1, page) - 1) * page_size
+        group_names = {gid: self.store.group_path(gid) for gid in self.store.data["groups"]}
+        rows = []
+        for d in items[start : start + page_size]:
+            rows.append({
+                "id": d["id"], "name": d["name"], "kind": d.get("kind"), "group_id": d.get("group"),
+                "group_path": group_names.get(d.get("group"), ""), "size": d.get("size", 0), "lines": d.get("lines"),
+                "chunks": len(d.get("chunks", [])), "time": d.get("time"), "lang": d.get("lang"),
+            })
+        return {"total": total, "page": page, "page_size": page_size, "items": rows}
+
+    def document(self, doc_id: str) -> dict:
+        d = self.store.doc(doc_id)
+        if not d:
+            raise KeyError("文档不存在")
+        ranges, kinds, headings = d.get("ranges", []), d.get("kinds", []), d.get("headings", [])
+        return {
+            **d, "group_path": self.store.group_path(d.get("group")),
+            "chunk_list": [
+                {"id": h, "lines": ranges[i] if i < len(ranges) else None,
+                 "kind": kinds[i] if i < len(kinds) else None, "heading": headings[i] if i < len(headings) else None}
+                for i, h in enumerate(d.get("chunks", []))
+            ],
+        }
+
+    def delete_documents(self, ids: list[str]) -> dict:
+        ids = [i for i in ids if i]
+        with self._write:
+            docs = [d for d in (self.store.doc(i) for i in ids) if d]
+            orphans = self.store.remove_docs([d["id"] for d in docs])
+            self.engine.remove(orphans)
+            self.engine.save()
+        for d in docs:
+            self._delete_files(d)
+        return {"deleted": len(docs), "removed_chunks": len(orphans)}
+
+    def _delete_files(self, d: dict) -> None:
+        for key in ("file", "text_file"):
+            p = d.get(key)
+            if p:
+                try:
+                    Path(p).unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    # ---- 源文件读取 ----
+    def _source_path(self, d: dict) -> Path | None:
+        for key in ("text_file", "file", "path"):
+            p = d.get(key)
+            if p and Path(p).exists():
+                return Path(p)
+        return None
+
+    def doc_text(self, d: dict) -> str | None:
+        """文档的纯文本（与切块时使用的是同一份文本，保证行号一致）。源文件不存在返回 None。"""
+        p = self._source_path(d)
+        if not p:
+            return None
+        ext = Path(d.get("file") or d.get("path") or d.get("name")).suffix.lower()
+        if d.get("text_file") or ext not in BINARY_DOC_EXTS:
+            return decode_bytes(p.read_bytes())
+        return extract_text(p)
+
+    def read_document(self, doc_id: str, start: int = 1, end: int | None = None) -> dict:
+        d = self.store.doc(doc_id)
+        if not d:
+            raise KeyError("文档不存在")
+        text = self.doc_text(d)
+        if text is None:
+            raise FileNotFoundError("源文件不存在（可能已被移动或删除）")
+        lines = normalize(text).split("\n")
+        total = len(lines)
+        start = max(1, start)
+        end = min(total, end or start + 1499)
+        return {
+            "id": d["id"], "name": d["name"], "kind": d.get("kind"), "group_id": d.get("group"),
+            "group_path": self.store.group_path(d.get("group")), "ext": Path(d["name"]).suffix.lower(),
+            "total_lines": total, "start": start, "end": end, "content": "\n".join(lines[start - 1 : end]),
+            "raw_available": bool(d.get("file")) and Path(d["name"]).suffix.lower() in (".pdf",),
+            "time": d.get("time"),
+        }
+
+    def raw_path(self, doc_id: str) -> Path | None:
+        d = self.store.doc(doc_id)
+        if d and d.get("file") and Path(d["file"]).exists():
+            return Path(d["file"])
+        return None
+
+    # ================================================================== 入库
+    def _index_document(self, job: Job, doc: dict, text: str, kind: str, replace_id: str | None) -> dict:
+        """切块 → 只对索引里还没有的片段编码 → 替换注册表中的文档记录。"""
+        cfg = self.cfg
+        chunks = chunk_text(text, kind, cfg.chunk_tmin, cfg.chunk_tmax)
+        hashes = [c.key for c in chunks]
+        items = [(c.key, c.text) for c in chunks if not self.store.has_chunk(c.key)]
+        seen: set[str] = set()
+        items = [(h, t) for h, t in items if not (h in seen or seen.add(h))]
+        for i in range(0, len(items), cfg.encode_batch):
+            job.check()
+            part = items[i : i + cfg.encode_batch]
+            with self._write:
+                self.engine.add(part)
+            job.progress(chunks=len(part))
+            self._maybe_save_engine()
+        doc.update(
+            chunks=hashes, ranges=[[c.start, c.end] for c in chunks], kinds=[c.kind for c in chunks],
+            lines=len(normalize(text).split("\n")), time=now(),
+        )
+        if any(c.heading for c in chunks):
+            doc["headings"] = [c.heading for c in chunks]
+        with self._write:
+            orphans = self.store.remove_doc(replace_id) if replace_id else []
+            self.store.add_doc(doc, hashes)
+            orphans = [h for h in orphans if not self.store.has_chunk(h)]
+            self.engine.remove(orphans)
+            self.store.save()
+        reused = len(hashes) - len(items)
+        job.progress(reused=reused)
+        return {"chunks": len(hashes), "new": len(items), "reused": reused}
+
+    def _maybe_save_engine(self, interval: float = 120.0) -> None:
+        if time.time() - self._last_engine_save > interval:
+            with self._write:
+                self.engine.save()
+            self._last_engine_save = time.time()
+
+    def _record_rate(self, job: Job) -> None:
+        if job.chunks_done >= 8 and job.elapsed > 0:
+            self.store.set_rate(self.engine.encoder_id, job.chunks_done / job.elapsed)
+
+    # ---- 上传 ----
+    def submit_upload(self, files: list[tuple[str, bytes]], group_id: str | None) -> Job:
+        group = self.store.group(group_id) or self.store.group(DEFAULT_GROUP)
+        saved: list[tuple[str, Path, int]] = []
+        for name, data in files:
+            ext = Path(name).suffix.lower()
+            if ext not in ALL_EXTS:
+                raise ValueError(f"不支持的文件类型: {ext or name}")
+            if len(data) > self.cfg.max_upload_mb * MB:
+                raise ValueError(f"{name} 超过上传上限 {self.cfg.max_upload_mb:g}MB")
+            if not data:
+                raise ValueError(f"{name} 是空文件")
+            doc_id = uid(12)
+            path = self.cfg.uploads_dir / f"{doc_id}_{safe_filename(name)}"
+            path.write_bytes(data)
+            saved.append((Path(name).name, path, len(data)))
+        est = sum(est_chunks_from_bytes(s) for _, _, s in saved)
+        gid = group["id"]
+        return self.jobs.submit("upload", f"入库 {len(saved)} 个文件", lambda j: self._ingest_uploads(j, gid, saved, est))
+
+    def _ingest_uploads(self, job: Job, group_id: str, saved: list[tuple[str, Path, int]], est: int) -> dict:
+        job.total, job.chunks_total = len(saved), est
+        existing = {d["name"]: d for d in self.store.docs_in({group_id}) if d.get("kind") == "upload"}
+        ok, failed, new, reused = 0, 0, 0, 0
+        for name, path, size in saved:
+            job.check()
+            job.message = name
+            ext = path.suffix.lower()
+            old = existing.get(name)
+            doc_id = old["id"] if old else path.name[:12]
+            try:
+                text = extract_text(path)
+                if not text.strip():
+                    raise ValueError("未提取到文本")
+                text_file = None
+                if ext in BINARY_DOC_EXTS:
+                    text_file = self.cfg.texts_dir / f"{doc_id}.txt"
+                    text_file.write_text(text, "utf-8")
+                doc = {
+                    "id": doc_id, "group": group_id, "name": name, "kind": "upload", "file": str(path),
+                    "text_file": str(text_file) if text_file else None, "sha": file_sha(path), "size": size,
+                    "created": old.get("created", now()) if old else now(), "lang": ext,
+                }
+                r = self._index_document(job, doc, text, detect_kind(name), replace_id=old["id"] if old else None)
+                ok, new, reused = ok + 1, new + r["new"], reused + r["reused"]
+                job.info(f"✅ {name}: {r['chunks']} 段（新增 {r['new']}，复用 {r['reused']}）")
+            except Cancelled:
+                raise
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                path.unlink(missing_ok=True)
+                job.info(f"❌ {name}: {e}")
+            job.progress(files=1)
+        self.engine.save()
+        self._last_engine_save = time.time()
+        self._record_rate(job)
+        return {"files": ok, "failed": failed, "chunks_new": new, "chunks_reused": reused}
+
+    # ---- 笔记 ----
+    def submit_note(self, name: str, text: str, group_id: str | None) -> Job:
+        group = self.store.group(group_id) or self.store.group(DEFAULT_GROUP)
+        name = (name or "").strip() or f"笔记 {now()}"
+        text = text.strip()
+        if not text:
+            raise ValueError("内容不能为空")
+        doc_id = uid(12)
+        text_file = self.cfg.texts_dir / f"{doc_id}.txt"
+        text_file.parent.mkdir(parents=True, exist_ok=True)
+        text_file.write_text(text, "utf-8")
+        doc = {"id": doc_id, "group": group["id"], "name": name[:120], "kind": "note", "text_file": str(text_file),
+               "sha": hashlib.sha256(text.encode("utf-8")).hexdigest(), "size": len(text.encode("utf-8")),
+               "created": now(), "lang": ".md"}
+        est = est_chunks_from_bytes(doc["size"])
+
+        def run(job: Job) -> dict:
+            job.total, job.chunks_total = 1, est
+            r = self._index_document(job, doc, text, "markdown", None)
+            self.engine.save()
+            return r
+
+        return self.jobs.submit("note", f"入库笔记「{doc['name']}」", run)
+
+    # ---- 目录扫描 ----
+    def _resolve_project_dir(self, rel: str) -> Path:
+        rel = (rel or "").strip().replace("\\", "/").strip("/")
+        root = self.cfg.project_root.resolve()
+        target = (root / rel).resolve()
+        if not target.is_relative_to(root):
+            raise ValueError("路径越界：只能选择项目根目录内的目录")
+        if not target.is_dir():
+            raise ValueError(f"目录不存在: /{rel}" if rel else "项目根目录不存在（请检查 projects 挂载）")
+        return target
+
+    def list_dirs(self, rel: str = "") -> list[dict]:
+        target = self._resolve_project_dir(rel)
+        out = []
+        for d in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+            if d.is_dir() and not d.name.startswith(".") and d.name not in self.cfg.skip_dirs:
+                out.append({"path": (f"{rel.strip('/')}/{d.name}" if rel.strip("/") else d.name), "name": d.name})
+        return out
+
+    def _collect(self, target: Path) -> tuple[list[tuple[Path, int]], list[str], int]:
+        """遍历目录，返回 (待入库文件, 因过大跳过的, 因规则跳过的数量)。"""
+        files: list[tuple[Path, int]] = []
+        large: list[str] = []
+        skipped = 0
+        limit = self.cfg.scan_max_mb * MB
+        for root, dirs, names in os.walk(target):
+            dirs[:] = sorted(d for d in dirs if d not in self.cfg.skip_dirs and not d.startswith("."))
+            for n in sorted(names):
+                if Path(n).suffix.lower() not in self.cfg.exts or n.startswith("."):
+                    continue
+                if any(fnmatch.fnmatch(n, g) for g in self.cfg.skip_globs):
+                    skipped += 1
+                    continue
+                p = Path(root) / n
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    continue
+                if size > limit:
+                    large.append(str(p.relative_to(target)).replace("\\", "/"))
+                    continue
+                files.append((p, size))
+        return files, large, skipped
+
+    def scan_preview(self, rel: str) -> dict:
+        target = self._resolve_project_dir(rel)
+        files, large, skipped = self._collect(target)
+        size = sum(s for _, s in files)
+        est = sum(est_chunks_from_bytes(s) for _, s in files)
+        return {
+            "path": rel.strip("/"), "name": target.name or str(target), "files": len(files), "bytes": size,
+            "skipped_large": large[:50], "skipped_large_count": len(large), "skipped_rules": skipped,
+            "est_chunks": est, "est_seconds": round(est / self.store.rate(self.engine.encoder_id)) if self.store.rate(self.engine.encoder_id) else None,
+            "limit_mb": self.cfg.scan_max_mb,
+        }
+
+    def submit_scan(self, rel: str | None = None, group_id: str | None = None, name: str | None = None,
+                    parent_id: str | None = None, force: bool = False) -> Job:
+        if group_id:  # 重新扫描已有分组
+            g = self.store.group(group_id)
+            if not g:
+                raise ValueError("分组不存在")
+            src = (g.get("source") or {}).get("dir")
+            if not src:
+                raise ValueError("该分组不是目录扫描创建的，请用「扫描目录」并选择目标父分组")
+            rel = src
+        else:
+            target = self._resolve_project_dir(rel or "")
+            rel = (rel or "").strip().strip("/")
+            g = self.store.create_group((name or "").strip() or target.name or "项目", parent_id)
+            group_id = g["id"]
+        gid, r = group_id, rel
+        return self.jobs.submit("scan", f"{'全量重建' if force else '扫描'} {r}", lambda j: self._scan(j, gid, r, force))
+
+    def _scan(self, job: Job, group_id: str, rel: str, force: bool) -> dict:
+        target = self._resolve_project_dir(rel)
+        files, large, skipped = self._collect(target)
+        existing = {d["path"]: d for d in self.store.docs_in({group_id}) if d.get("kind") == "dir"}
+        changed: list[tuple[Path, int, str, int]] = []
+        unchanged = 0
+        for p, size in files:  # 第一遍：找出变化的文件（大小+修改时间相同直接跳过，否则比对内容哈希）
+            job.check()
+            old = existing.get(str(p))
+            mtime = p.stat().st_mtime_ns
+            if old and not force and old.get("size") == size and old.get("mtime") == mtime:
+                unchanged += 1
+                continue
+            sha = file_sha(p)
+            if old and not force and old.get("sha") == sha:
+                old["mtime"] = mtime
+                unchanged += 1
+                continue
+            changed.append((p, size, sha, mtime))
+        est = [est_chunks_from_bytes(s) for _, s, _, _ in changed]
+        suffix = [0] * (len(changed) + 1)
+        for i in range(len(changed) - 1, -1, -1):
+            suffix[i] = suffix[i + 1] + est[i]
+        job.total, job.done, job.chunks_total = len(files), unchanged, suffix[0]
+        job.info(f"📂 {rel}: 共 {len(files)} 个文件｜未变化 {unchanged}｜需处理 {len(changed)}｜规则跳过 {skipped}｜过大跳过 {len(large)}")
+        if large:
+            job.info(f"⚠️ 超过 {self.cfg.scan_max_mb:g}MB 未入库: {', '.join(large[:5])}{' …' if len(large) > 5 else ''}")
+        ok = failed = new = reused = 0
+        for i, (p, size, sha, mtime) in enumerate(changed):
+            job.check()
+            job.chunks_total = job.chunks_done + suffix[i]
+            relname = str(p.relative_to(target)).replace("\\", "/")
+            job.message = relname
+            old = existing.get(str(p))
+            try:
+                text = extract_text(p)
+                if not text.strip():
+                    job.info(f"⚠️ {relname}: 没有文本，跳过")
+                    continue
+                doc = {
+                    "id": old["id"] if old else uid(12), "group": group_id, "name": relname, "kind": "dir", "path": str(p),
+                    "sha": sha, "size": size, "mtime": mtime, "created": old.get("created", now()) if old else now(),
+                    "lang": p.suffix.lower(),
+                }
+                r = self._index_document(job, doc, text, detect_kind(p.name), replace_id=old["id"] if old else None)
+                ok, new, reused = ok + 1, new + r["new"], reused + r["reused"]
+                job.info(f"✅ {relname}: {r['chunks']} 段（新增 {r['new']}，复用 {r['reused']}）")
+            except Cancelled:
+                raise
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                job.info(f"❌ {relname}: {e}")
+            job.progress(files=1)
+        seen = {str(p) for p, _ in files}
+        removed = [d["path"] for d in existing.values() if d["path"] not in seen]
+        with self._write:
+            orphans = self.store.remove_docs([existing[p]["id"] for p in removed])
+            self.engine.remove(orphans)
+            g = self.store.data["groups"].get(group_id)
+            if g:
+                g["source"] = {"kind": "dir", "dir": rel}
+                g["scanned"] = now()
+            self.store.save(force=True)
+            self.engine.save()
+        self._last_engine_save = time.time()
+        if removed:
+            job.info(f"🗑 已移除 {len(removed)} 个不存在的文件")
+        self._record_rate(job)
+        return {"files": len(files), "indexed": ok, "unchanged": unchanged, "removed": len(removed), "failed": failed,
+                "chunks_new": new, "chunks_reused": reused, "skipped_large": large[:50]}
+
+    # ================================================================== 重建
+    def submit_rebuild(self, force: bool = False) -> Job:
+        return self.jobs.submit("rebuild", "重建向量索引", lambda j: self._rebuild(j, force))
+
+    def _rebuild(self, job: Job, force: bool) -> dict:
+        with self._write:
+            if force:
+                self.engine.clear()
+            missing = self.engine.rebuild_missing()
+        todo = [d for d in self.store.docs_in() if any(h in missing for h in d.get("chunks", []))]
+        job.total, job.chunks_total = len(todo), len(missing)
+        job.info(f"需要重新编码 {len(missing)} 个片段，涉及 {len(todo)} 个文档")
+        done = 0
+        for d in todo:
+            job.check()
+            job.message = d["name"]
+            text = self.doc_text(d)
+            if text is None:
+                job.info(f"⚠️ 源文件不存在，跳过: {d['name']}")
+                continue
+            by_key = {c.key: c.text for c in chunk_text(text, detect_kind(d["name"]), self.cfg.chunk_tmin, self.cfg.chunk_tmax)}
+            items = [(h, by_key[h]) for h in d["chunks"] if h in missing and h in by_key]
+            for i in range(0, len(items), self.cfg.encode_batch):
+                job.check()
+                part = items[i : i + self.cfg.encode_batch]
+                with self._write:
+                    self.engine.add(part)
+                job.progress(chunks=len(part))
+                self._maybe_save_engine()
+            done += 1
+            job.progress(files=1)
+        self.engine.save()
+        self.engine.need_rebuild = False
+        self._last_engine_save = time.time()
+        self._record_rate(job)
+        return {"docs": done, "chunks": job.chunks_done}
+
+    # ================================================================== 检索 / 统计
+    def search(self, query: str, limit: int = 10, group_id: str | None = None) -> dict:
+        groups = None
+        if group_id:
+            if not self.store.group(group_id):
+                raise ValueError("分组不存在")
+            groups = self.store.subtree(group_id)
+        t0 = time.time()
+        results = self.engine.search(query, max(1, min(limit, 50)), groups)
+        return {"query": query, "results": results, "took_ms": round((time.time() - t0) * 1000), "total_chunks": self.store.chunk_count}
+
+    def stats(self) -> dict[str, Any]:
+        cfg = self.cfg
+        rate = self.store.rate(self.engine.encoder_id)
+        return {
+            "version": cfg.version, "title": cfg.title, "backend": cfg.backend_label(), "encoder_id": self.engine.encoder_id,
+            "cloud": {"base": cfg.embed_api_base, "model": cfg.embed_api_model} if cfg.cloud else None,
+            "docs": len(self.store.data["docs"]), "groups": len(self.store.data["groups"]), "chunks": self.store.chunk_count,
+            "index_chunks": self.engine.count(), "index_bytes": dir_size(cfg.index_dir),
+            "rate": rate, "need_rebuild": self.engine.need_rebuild, "jobs_active": self.jobs.active_count,
+            "project_root": str(cfg.project_root), "projects_available": cfg.project_root.is_dir(),
+            "limits": {"scan_max_mb": cfg.scan_max_mb, "large_mb": cfg.large_mb, "max_upload_mb": cfg.max_upload_mb,
+                       "exts": sorted(cfg.exts), "skip_globs": list(cfg.skip_globs), "chunk_tmin": cfg.chunk_tmin, "chunk_tmax": cfg.chunk_tmax},
+            "auth": cfg.auth_enabled, "username": cfg.username if not cfg.auth_enabled else None,
+            "started": round(self.engine.started_at, 1), "time": now(),
+        }

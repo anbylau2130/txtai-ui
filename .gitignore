@@ -1,0 +1,13 @@
+# 本地验证环境 / 工具状态
+.venv/
+__pycache__/
+*.pyc
+.mimosa/
+.playwright-mcp/
+local-data/
+local-projects/
+
+# 运行时数据（docker-compose 挂载的卷）
+data/
+models/
+projects/
