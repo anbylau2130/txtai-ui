@@ -77,6 +77,22 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.s.resolve_group("C/X"), self.s.resolve_group("C › X"))
         self.assertIsNone(self.s.resolve_group("不存在"))
 
+    def test_ignore_rules_default_and_persist(self):
+        from app.gitignore import DEFAULT_IGNORE_RULES
+        default = DEFAULT_IGNORE_RULES.splitlines()
+        self.assertEqual(self.s.ignore_rules(), default)  # 新建即默认规则
+        self.s.set_ignore_rules(["*.dll", "*.pdb"])
+        s2 = Store(self.dir / "kb.json")
+        self.assertEqual(s2.ignore_rules(), ["*.dll", "*.pdb"])  # 持久化往返
+
+    def test_ignore_rules_migration_from_old_data(self):
+        import json
+        old = {"version": 2, "encoder": None, "groups": {"default": {"id": "default", "name": "根目录", "parent": None}}, "docs": {}, "rates": {}}
+        (self.dir / "kb.json").write_text(json.dumps(old), "utf-8")
+        s2 = Store(self.dir / "kb.json")
+        from app.gitignore import DEFAULT_IGNORE_RULES
+        self.assertEqual(s2.ignore_rules(), DEFAULT_IGNORE_RULES.splitlines())  # 旧数据自动填充默认规则
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .gitignore import DEFAULT_IGNORE_RULES
 from .util import now, uid
 
 VERSION = 2
@@ -27,7 +28,7 @@ class Store:
         self.lock = threading.RLock()
         self._last_save = 0.0
         self._dirty = False
-        self.data: dict[str, Any] = {"version": VERSION, "encoder": None, "groups": {}, "docs": {}, "rates": {}}
+        self.data: dict[str, Any] = {"version": VERSION, "encoder": None, "groups": {}, "docs": {}, "rates": {}, "ignore_rules": list(DEFAULT_IGNORE_RULES.splitlines())}
         self._refs: dict[str, set[str]] = {}  # 片段哈希 -> 引用它的文档 id
         self.load()
 
@@ -42,7 +43,10 @@ class Store:
                     self.path.rename(bad)
                     raise RuntimeError(f"kb.json 已损坏，原文件保存在 {bad}") from e
                 if isinstance(data, dict) and isinstance(data.get("docs"), dict) and isinstance(data.get("groups"), dict):
-                    self.data.update({k: data[k] for k in ("version", "encoder", "groups", "docs", "rates") if k in data})
+                    self.data.update({k: data[k] for k in ("version", "encoder", "groups", "docs", "rates", "ignore_rules") if k in data})
+            if not isinstance(self.data.get("ignore_rules"), list):
+                self.data["ignore_rules"] = list(DEFAULT_IGNORE_RULES.splitlines())
+                self._dirty = True
             self._refs.clear()
             for doc_id, d in self.data["docs"].items():
                 for h in d.get("chunks", []):
@@ -275,3 +279,14 @@ class Store:
     def rate(self, encoder: str) -> float | None:
         r = self.data.get("rates", {}).get(encoder)
         return r["cps"] if r else None
+
+    # ------------------------------------------------------------------ 导入规则
+    def ignore_rules(self) -> list[str]:
+        with self.lock:
+            return list(self.data.get("ignore_rules") or [])
+
+    def set_ignore_rules(self, rules: list[str]) -> None:
+        with self.lock:
+            self.data["ignore_rules"] = list(rules)
+            self._touch()
+            self.save(force=True)

@@ -74,6 +74,7 @@ class Config:
     scan_max_mb: float = 2.0
     large_mb: float = 1.0
     max_upload_mb: float = 50.0
+    ignore_rules_env: str = ""  # SCAN_IGNORE：部署级覆盖界面里的导入规则（多行，\n 分隔）
 
     session_days: int = 7
 
@@ -147,6 +148,7 @@ class Config:
             large_mb=_float("LARGE_FILE_MB", 1.0),
             max_upload_mb=_float("MAX_UPLOAD_MB", 50.0),
             session_days=_int("SESSION_DAYS", 7),
+            ignore_rules_env=os.getenv("SCAN_IGNORE", "").replace("\\n", "\n"),
         )
         if cfg.chunk_tmax <= cfg.chunk_tmin:
             cfg = Config(**{**cfg.__dict__, "chunk_tmin": 60, "chunk_tmax": 450})

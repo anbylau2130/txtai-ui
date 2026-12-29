@@ -20,6 +20,7 @@ from typing import Any
 from .chunking import ALL_EXTS, BINARY_DOC_EXTS, MARKDOWN_EXTS, chunk_text, decode_bytes, detect_kind, extract_text, normalize
 from .config import Config
 from .engine import Engine
+from .gitignore import IgnoreRules
 from .jobs import Cancelled, Job, JobManager
 from .store import DEFAULT_GROUP, _UNSET, Store
 from .util import dir_size, now, safe_filename, uid
@@ -51,6 +52,23 @@ class KnowledgeBase:
         self._write = threading.RLock()
         self._last_engine_save = 0.0
         self._render_cache: OrderedDict[tuple[str, str], dict] = OrderedDict()
+        self._ignore: IgnoreRules | None = None
+        self._ignore_sig: tuple | None = None
+
+    # ---- 导入规则（gitignore 风格）----
+    def ignore(self) -> IgnoreRules:
+        """当前生效的规则：SCAN_IGNORE 环境变量优先，否则用界面保存的。"""
+        env = self.cfg.ignore_rules_env
+        if env.strip():
+            sig = ("env", env)
+            if self._ignore is None or self._ignore_sig != sig:
+                self._ignore, self._ignore_sig = IgnoreRules(env), sig
+            return self._ignore
+        rules = self.store.ignore_rules()
+        sig = ("ui", tuple(rules))
+        if self._ignore is None or self._ignore_sig != sig:
+            self._ignore, self._ignore_sig = IgnoreRules(rules), sig
+        return self._ignore
 
     # ================================================================== 启动
     def start(self) -> None:
@@ -287,6 +305,9 @@ class KnowledgeBase:
             ext = Path(name).suffix.lower()
             if ext not in ALL_EXTS:
                 raise ValueError(f"不支持的文件类型: {ext or name}")
+            rule = self.ignore().match_name(Path(name).name)
+            if rule:
+                raise ValueError(f"{name} 命中导入规则「{rule}」，已跳过；可在「导入规则」中调整")
             if len(data) > self.cfg.max_upload_mb * MB:
                 raise ValueError(f"{name} 超过上传上限 {self.cfg.max_upload_mb:g}MB")
             if not data:
@@ -386,8 +407,18 @@ class KnowledgeBase:
         large: list[str] = []
         skipped = 0
         limit = self.cfg.scan_max_mb * MB
+        ign = self.ignore()
         for root, dirs, names in os.walk(target):
+            # 目录级规则：命中即剪枝（其下内容一律不扫，git 语义）
             dirs[:] = sorted(d for d in dirs if d not in self.cfg.skip_dirs and not d.startswith("."))
+            kept = []
+            for d in dirs:
+                rel = str((Path(root) / d).relative_to(target)).replace("\\", "/")
+                if ign.ignored_dir(rel):
+                    skipped += 1
+                    continue
+                kept.append(d)
+            dirs[:] = kept
             for n in sorted(names):
                 if Path(n).suffix.lower() not in self.cfg.exts or n.startswith("."):
                     continue
@@ -395,6 +426,10 @@ class KnowledgeBase:
                     skipped += 1
                     continue
                 p = Path(root) / n
+                rel = str(p.relative_to(target)).replace("\\", "/")
+                if ign.ignored(rel):
+                    skipped += 1
+                    continue
                 try:
                     size = p.stat().st_size
                 except OSError:
@@ -489,9 +524,15 @@ class KnowledgeBase:
                 job.info(f"❌ {relname}: {e}")
             job.progress(files=1)
         seen = {str(p) for p, _ in files}
-        removed = [d["path"] for d in existing.values() if d["path"] not in seen]
+        ign = self.ignore()
+        gone_docs = [d for d in existing.values() if d["path"] not in seen]
+        # 命中导入规则的历史文档也一并移除（规则可能是在入库之后才加的）
+        by_rule = [d for d in existing.values()
+                   if d["path"] in seen and ign.ignored(str(Path(d["path"]).relative_to(target)).replace("\\", "/"))]
+        rule_removed = gone_docs + by_rule
+        removed_ids = {d["id"] for d in rule_removed}
         with self._write:
-            orphans = self.store.remove_docs([existing[p]["id"] for p in removed])
+            orphans = self.store.remove_docs(list(removed_ids))
             self.engine.remove(orphans)
             g = self.store.data["groups"].get(group_id)
             if g:
@@ -500,10 +541,12 @@ class KnowledgeBase:
             self.store.save(force=True)
             self.engine.save()
         self._last_engine_save = time.time()
-        if removed:
-            job.info(f"🗑 已移除 {len(removed)} 个不存在的文件")
+        if gone_docs:
+            job.info(f"🗑 已移除 {len(gone_docs)} 个不存在的文件")
+        if by_rule:
+            job.info(f"🗑 已按导入规则移除 {len(by_rule)} 个文档")
         self._record_rate(job)
-        return {"files": len(files), "indexed": ok, "unchanged": unchanged, "removed": len(removed), "failed": failed,
+        return {"files": len(files), "indexed": ok, "unchanged": unchanged, "removed": len(rule_removed), "failed": failed,
                 "chunks_new": new, "chunks_reused": reused, "skipped_large": large[:50]}
 
     # ================================================================== 重建

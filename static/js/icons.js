@@ -33,6 +33,7 @@ const ICONS = {
   stop: P("M6 6h12v12H6z"),
   list: P("M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"),
   link: P("M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"),
+  filter: P("M22 3H2l8 9.5V19l4 2v-8.5z"),
 };
 
 export function icon(name, size = 16) {

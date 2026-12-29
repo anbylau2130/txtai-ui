@@ -309,6 +309,35 @@ async def search_get(q: str, limit: int = 10, group_id: str | None = None, raw: 
     return await asyncio.to_thread(_decorate, res)
 
 
+# ====================================================================== 导入规则（gitignore 风格）
+class IgnoreIn(BaseModel):
+    rules: list[str]
+
+
+@router.get("/settings/ignore", dependencies=[Depends(guard)])
+async def get_ignore_rules(kb: KnowledgeBase = Depends(get_kb)):
+    from .gitignore import DEFAULT_IGNORE_RULES
+    env = kb.cfg.ignore_rules_env
+    return {
+        "rules": kb.store.ignore_rules(),
+        "default": DEFAULT_IGNORE_RULES.splitlines(),
+        "source": "env" if env.strip() else "ui",
+        "exts": sorted(kb.cfg.exts),
+    }
+
+
+@router.put("/settings/ignore", dependencies=[Depends(guard)])
+async def set_ignore_rules(body: IgnoreIn, kb: KnowledgeBase = Depends(get_kb)):
+    if len(body.rules) > 500:
+        raise HTTPException(400, "规则不能超过 500 行")
+    for line in body.rules:
+        if len(line) > 500:
+            raise HTTPException(400, "单条规则不能超过 500 字符")
+    kb.store.set_ignore_rules(body.rules)
+    kb.ignore()  # 使缓存失效，下次扫描即用新规则
+    return {"ok": True, "rules": kb.store.ignore_rules()}
+
+
 # ====================================================================== 后台任务
 @router.get("/jobs", dependencies=[Depends(guard)])
 async def jobs(kb: KnowledgeBase = Depends(get_kb)):

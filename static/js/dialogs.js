@@ -1,6 +1,6 @@
 /* 对话框：新建/编辑分组、上传、笔记、目录选择、删除确认、关于/MCP 配置 */
 
-import { api, errMsg } from "./api.js";
+import { api, ApiError, errMsg } from "./api.js";
 import { icon } from "./icons.js";
 import { copyText, fmtDur, fmtSize, h, kids } from "./util.js";
 import { setState, state } from "./state.js";
@@ -288,6 +288,60 @@ export function dialogRescan(g, force = false) {
       h("p", { class: "muted", style: { margin: 0 } }, force ? "忽略缓存，重新处理全部文件。用于排查问题时。" : "只会处理新增或内容有变化的文件，其余直接复用已有向量；目录里已删除的文件会从知识库移除。")],
     footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), h("button", { class: "btn btn--primary", onclick: async () => { try { const job = await api.post("/api/ingest/scan", { group_id: g.id, force }); window.dispatchEvent(new CustomEvent("kb:job", { detail: job })); toast("已开始，进度见右下角", "ok"); m.close(); } catch (e) { toast(errMsg(e), "err"); } } }, icon("refresh"), "开始")],
   });
+}
+
+/* ------------------------------------------------------------------ 导入规则（gitignore 风格） */
+export function dialogIgnoreRules() {
+  const ta = h("textarea", { class: "textarea", spellcheck: false, style: { minHeight: 260, fontFamily: "var(--font-mono)", fontSize: 12, lineHeight: 1.6 } });
+  const count = h("div", { class: "hint" });
+  const err = h("div", { class: "form-error" });
+  const ok = h("button", { class: "btn btn--primary", onclick: submit }, icon("check"), "保存");
+  const m = modal({
+    title: "导入规则",
+    wide: true,
+    body: [
+      h("p", { class: "muted", style: { margin: "0 0 10px", fontSize: 12 } },
+        "gitignore 语法：每行一条规则。", h("code", {}, "*.dll"), " 排除扩展名；", h("code", {}, "bin/"), " 只排除目录；",
+        h("code", {}, "/build"), " 锚定到根层级；", h("code", {}, "**/temp"), " 跨目录匹配；", h("code", {}, "!keep.log"), " 表示例外（重新包含）；",
+        h("code", {}, "#"), " 开头是注释。"),
+      ta, count, err,
+      h("div", { class: "copyrow", style: { marginTop: 10 } },
+        h("span", { class: "muted", style: { fontSize: 12 } }, "当前支持入库的扩展名："),
+        h("span", { class: "muted mono", style: { fontSize: 11 } }, (state.stats?.limits?.exts || []).join(" "))),
+    ],
+    footer: [
+      h("button", { class: "btn", onclick: async () => { try { const r = await api.get("/api/settings/ignore"); ta.value = (r.default || []).join("\n"); updateCount(); } catch (e) { toast(errMsg(e), "err"); } } }, "恢复默认"),
+      h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
+  });
+  const updateCount = () => {
+    const lines = ta.value.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#"));
+    count.textContent = `${lines.length} 条规则生效`;
+  };
+  ta.addEventListener("input", updateCount);
+  async function load() {
+    try {
+      const r = await api.get("/api/settings/ignore");
+      ta.value = (r.rules || []).join("\n");
+      if (r.source === "env") {
+        ta.disabled = true;
+        ok.disabled = true;
+        err.textContent = "当前由环境变量 SCAN_IGNORE 控制规则，界面修改不生效；请修改容器环境变量后重启。";
+      }
+      updateCount();
+    } catch (e) { err.textContent = errMsg(e); }
+  }
+  async function submit() {
+    err.textContent = "";
+    ok.disabled = true;
+    try {
+      const res = await fetch("/api/settings/ignore", { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "kb" }, body: JSON.stringify({ rules: ta.value.split("\n") }) });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new ApiError(res.status, data?.detail || res.statusText);
+      toast("导入规则已保存，之后的扫描 / 上传即生效", "ok");
+      m.close();
+    } catch (e) { err.textContent = errMsg(e); ok.disabled = false; }
+  }
+  load();
 }
 
 /* ------------------------------------------------------------------ 重建索引 / 关于 */

@@ -47,6 +47,7 @@ function render() {
       h("button", { class: "btn btn--primary", onclick: () => import("./dialogs.js").then((m) => m.dialogUpload()) }, icon("upload", 15), "上传"),
       h("button", { class: "btn", onclick: () => import("./dialogs.js").then((m) => m.dialogNote()) }, icon("note", 15), "笔记"),
       h("button", { class: "btn", onclick: () => import("./dialogs.js").then((m) => m.dialogScan()) }, icon("folderScan", 15), "扫描目录"),
+      h("button", { class: "btn", title: "编辑 gitignore 风格的导入规则", onclick: () => import("./dialogs.js").then((m) => m.dialogIgnoreRules()) }, icon("filter", 15), "导入规则"),
       g ? h("button", { class: "icon-btn", title: "分组操作", onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); groupMenu(r.left, r.bottom + 4, g); } }, icon("more", 18)) : null));
   const filter = h("input", { class: "input", placeholder: "筛选文档名…", value: d.q, style: { width: 220 } });
   filter.addEventListener("input", debounce(() => patch({ q: filter.value, page: 1 }), 250));
