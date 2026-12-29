@@ -251,6 +251,15 @@ async def document_raw(doc_id: str, kb: KnowledgeBase = Depends(get_kb)):
     return FileResponse(str(p), filename=p.name.split("_", 1)[-1], content_disposition_type="inline")
 
 
+@router.get("/documents/{doc_id}/rendered", dependencies=[Depends(guard)])
+async def document_rendered(doc_id: str, kb: KnowledgeBase = Depends(get_kb)):
+    """Markdown 渲染视图（大文档首次渲染需要几秒，结果按内容哈希缓存）。"""
+    try:
+        return await asyncio.to_thread(kb.render_document, doc_id)
+    except Exception as e:
+        raise _err(e)
+
+
 class DeleteDocsIn(BaseModel):
     ids: list[str]
 

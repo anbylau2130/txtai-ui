@@ -13,10 +13,11 @@ import os
 import shutil
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from .chunking import ALL_EXTS, BINARY_DOC_EXTS, chunk_text, decode_bytes, detect_kind, extract_text, normalize
+from .chunking import ALL_EXTS, BINARY_DOC_EXTS, MARKDOWN_EXTS, chunk_text, decode_bytes, detect_kind, extract_text, normalize
 from .config import Config
 from .engine import Engine
 from .jobs import Cancelled, Job, JobManager
@@ -49,6 +50,7 @@ class KnowledgeBase:
         self.jobs = JobManager()
         self._write = threading.RLock()
         self._last_engine_save = 0.0
+        self._render_cache: OrderedDict[tuple[str, str], dict] = OrderedDict()
 
     # ================================================================== 启动
     def start(self) -> None:
@@ -210,6 +212,30 @@ class KnowledgeBase:
         if d and d.get("file") and Path(d["file"]).exists():
             return Path(d["file"])
         return None
+
+    def render_document(self, doc_id: str) -> dict:
+        """Markdown 文档渲染成安全 HTML（带目录）。按内容哈希缓存，文档更新后自动重渲染。"""
+        d = self.store.doc(doc_id)
+        if not d:
+            raise KeyError("文档不存在")
+        if Path(d["name"]).suffix.lower() not in MARKDOWN_EXTS:
+            raise ValueError("该文档不是 Markdown 文件")
+        text = self.doc_text(d)
+        if text is None:
+            raise FileNotFoundError("源文件不存在")
+        key = (doc_id, d.get("sha"))
+        hit = self._render_cache.get(key)
+        if hit:
+            self._render_cache.move_to_end(key)
+            return hit
+        from .markdown_render import render
+
+        res = render(text)
+        res.update(id=doc_id, name=d["name"], chars=len(text))
+        self._render_cache[key] = res
+        while len(self._render_cache) > 12:
+            self._render_cache.popitem(last=False)
+        return res
 
     # ================================================================== 入库
     def _index_document(self, job: Job, doc: dict, text: str, kind: str, replace_id: str | None) -> dict:

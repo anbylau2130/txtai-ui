@@ -80,14 +80,16 @@ export async function copyText(text) {
   }
 }
 
-/** 在 root 的文本节点中把查询词用 <mark> 标出（大小写不敏感） */
+/**
+ * 在 root 的文本节点中把查询词用 <mark> 标出（大小写不敏感）。返回标记的数量，最多 maxMarks 个。
+ */
 export function markTerms(root, query, maxMarks = 600) {
   const q = query.toLowerCase().trim();
-  if (!q) return;
+  if (!q) return 0;
   const tokens = [...new Set(q.split(/[^\p{L}\p{N}_]+/u).filter((t) => t.length >= 2 && !/^[a-z]{1,2}$/.test(t)))]
     .concat(q.length >= 2 ? [q] : [])
     .sort((a, b) => b.length - a.length);
-  if (!tokens.length) return;
+  if (!tokens.length) return 0;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (n) => (n.parentElement.closest("mark,script,style") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
   });
@@ -124,6 +126,7 @@ export function markTerms(root, query, maxMarks = 600) {
     frag.append(text.slice(pos));
     node.replaceWith(frag);
   }
+  return marks;
 }
 
 export function timeAgo(ts) {

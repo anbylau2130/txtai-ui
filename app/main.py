@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import GZipMiddleware
 
 from . import __version__
 from .api import router as api_router
@@ -55,6 +56,7 @@ def create_app() -> FastAPI:
     app.state.cfg, app.state.auth, app.state.kb = cfg, auth, kb
     app.state.ready, app.state.error = False, None
     app.user_middleware.extend(mcp_middleware)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)  # 预览/渲染 HTML 和检索 JSON 都不小，走 gzip
     app.include_router(api_router)
 
     @app.middleware("http")

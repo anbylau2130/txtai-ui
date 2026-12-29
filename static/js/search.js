@@ -77,12 +77,12 @@ function hitCard(r, query, i) {
   requestAnimationFrame(() => markTerms(body, query));
   const head = h("div", { class: "hit__meta" },
     h("span", { class: "hit__score", title: "相关度" }, h("i", {}), r.score.toFixed(2)),
-    h("a", { class: "hit__path", onclick: () => openPreview(r.doc_id, { lines }) }, dir ? h("span", { class: "dir" }, dir) : null, h("span", { class: "file" }, file)),
+    h("a", { class: "hit__path", onclick: () => openPreview(r.doc_id, { lines, name: r.name }) }, dir ? h("span", { class: "dir" }, dir) : null, h("span", { class: "file" }, file)),
     lines ? h("span", { class: "hit__lines" }, `L${lines[0]}–${lines[1]}`) : null,
     r.heading ? h("span", { class: "hit__heading", title: r.heading }, r.heading) : null,
     h("span", { class: "hit__group" }, r.group_path || "未分组"));
   const foot = h("div", { class: "hit__foot" },
-    h("button", { class: "btn", onclick: () => openPreview(r.doc_id, { lines }) }, icon("eye", 14), "打开文件"),
+    h("button", { class: "btn", onclick: () => openPreview(r.doc_id, { lines, name: r.name }) }, icon("eye", 14), "打开文件"),
     h("button", { class: "btn", onclick: () => copyOrShow(r.text || "") }, icon("copy", 14), "复制"),
     r.duplicates > 1 ? h("span", { class: "hit__dup" }, `同样的内容还出现在另外 ${r.duplicates - 1} 个文档中`) : null);
   return h("article", { class: "hit", style: { "--score": r.score, animationDelay: `${Math.min(i, 12) * 35}ms` } }, head, body, foot);

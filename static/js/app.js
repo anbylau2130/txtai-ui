@@ -5,7 +5,7 @@ import { refresh } from "./dialogs.js";
 import { icon } from "./icons.js";
 import { Jobs } from "./jobs.js";
 import { loadDocs, LibraryView } from "./library.js";
-import { close as closeDrawer, Drawer } from "./preview.js";
+import { close as closeDrawer, Drawer, invalidateRendered } from "./preview.js";
 import { ResultsView, Topbar } from "./search.js";
 import { Sidebar } from "./sidebar.js";
 import { setState, state, subscribe } from "./state.js";
@@ -108,7 +108,7 @@ async function showApp(me) {
   window.addEventListener("kb:refresh", (e) => {
     const d = e.detail || {};
     if (d.groups) loadGroups();
-    if (d.docs) loadDocs();
+    if (d.docs) { invalidateRendered(); loadDocs(); }
     if (d.stats) loadStats();
   });
   window.addEventListener("kb:job", () => jobs.kick());

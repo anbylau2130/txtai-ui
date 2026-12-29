@@ -106,7 +106,7 @@ function row(x, showGroup) {
   const sel = state.docs.selected.has(x.id);
   return h("tr", { class: sel ? "selected" : "" },
     h("td", {}, h("input", { type: "checkbox", class: "check", checked: sel || null, onchange: (e) => toggle(x.id, e.target.checked) })),
-    h("td", {}, h("div", { class: "docname", onclick: () => openPreview(x.id) },
+    h("td", {}, h("div", { class: "docname", onclick: () => openPreview(x.id, { name: x.name }) },
       h("span", { class: "ficon", "data-lang": ext }, extLabel(ext)),
       h("span", { class: "name", title: x.name }, dir ? h("span", { class: "dir" }, dir) : null, file),
       x.kind === "note" ? h("span", { class: "tag" }, "笔记") : x.kind === "upload" ? h("span", { class: "tag" }, "上传") : null)),
@@ -116,7 +116,7 @@ function row(x, showGroup) {
     h("td", { class: "num hide-sm" }, fmtSize(x.size)),
     h("td", { class: "time hide-sm" }, fmtTime(x.time)),
     h("td", {}, h("div", { class: "rowacts" },
-      h("button", { class: "icon-btn", style: { width: 28, height: 28 }, title: "预览", onclick: () => openPreview(x.id) }, icon("eye", 14)),
+      h("button", { class: "icon-btn", style: { width: 28, height: 28 }, title: "预览", onclick: () => openPreview(x.id, { name: x.name }) }, icon("eye", 14)),
       h("button", { class: "icon-btn", style: { width: 28, height: 28 }, title: "删除", onclick: () => deleteSelected([x.id], x.name) }, icon("trash", 14)))));
 }
 

@@ -29,7 +29,7 @@ docker compose logs -f txtai
 - **目录扫描**：逐级浏览选择目录；扫描前显示文件数、大小、预计耗时、会被跳过的文件；增量扫描只处理变化的文件
 - **上传 / 笔记**：txt / md / pdf / docx / 各类代码文件；大文件入库前提示预计耗时
 - **检索**：结果带文件路径、行号范围、所在方法/章节、相关度；代码高亮；一键打开文件并定位到命中行
-- **预览**：行号 + 语法高亮，大文件分页加载，Markdown 有大纲
+- **预览**：Markdown 有「阅读」视图（渲染后的页面 + 可点击目录，检索命中时自动滚到所在章节）和「源码」视图（行号 + 语法高亮，命中行高亮）；其他文件只有源码；大文件分页加载
 - **后台任务**：右下角实时进度、速度、剩余时间，可取消；入库期间可继续检索
 
 ## 入库速度
@@ -112,6 +112,6 @@ curl http://<NAS_IP>:7860/api/health
 ## 开发
 
 ```bash
-python -m unittest tests.test_chunking tests.test_store   # 单元测试（纯标准库）
-python scripts/e2e_check.py --password <密码>              # 端到端检查（需服务已启动）
+python -m unittest discover -s tests -t .          # 单元测试（切块 / 存储 / Markdown 渲染与净化）
+python scripts/e2e_check.py --password <密码>      # 端到端检查（需服务已启动）
 ```

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from pathlib import Path
 from typing import Iterator
 
@@ -68,8 +69,28 @@ def highlight_inline(text: str, lang: str | None) -> str:
     return highlight(text, lexer_for(lang), _INLINE)
 
 
+_LINE_ANCHOR = re.compile(r'<a id="L-(\d+)" name="L-\d+"></a>')
+
+
+def _wrap_lines(code_html: str, hl: set[int]) -> str:
+    """把 Pygments 输出的每行包成独立的块级元素（id=L-行号），高亮行加 hll 类。
+
+    Pygments 自带的 hll 是行内 span 且把换行符包在里面，配合块级显示会把一行撑成两行高、行号错位；
+    自己按行号锚点切分后每行固定高度，行号列与代码列严格对齐。
+    """
+    parts = _LINE_ANCHOR.split(code_html)
+    out = [parts[0]]
+    for i in range(1, len(parts), 2):
+        n = int(parts[i])
+        content = parts[i + 1]
+        if content.endswith("\n"):
+            content = content[:-1]
+        out.append(f'<span class="line{" hll" if n in hl else ""}" id="L-{n}">{content}</span>')
+    return "".join(out)
+
+
 def highlight_page(page: str, lang: str | None, start_line: int, context: str = "", hl_lines: list[int] | None = None) -> str:
-    """整页高亮：带行号、每行带锚点 id="L<行号>"，可指定高亮行。
+    """整页高亮：带行号、每行一个块级元素 id="L<行号>"，可指定高亮行。
 
     context 为页面前面的若干行文本（须以换行结尾），仅用于让词法状态（多行字符串、注释块）延续，不会输出。
     做法：对 context+page 整体取 token，再按字符位置丢掉 context 部分（跨界的 token 会被切开）。
@@ -80,7 +101,7 @@ def highlight_page(page: str, lang: str | None, start_line: int, context: str = 
         return "<pre class=\"plain\">" + html.escape(page) + "</pre>"
     fmt = HtmlFormatter(
         linenos="table", linenostart=start_line, lineanchors="L", anchorlinenos=True,
-        hl_lines=[n - start_line + 1 for n in (hl_lines or []) if start_line <= n], wrapcode=True, lineseparator="\n",
+        wrapcode=True, lineseparator="\n",
     )
     lexer = lexer_for(lang)
     offset = len(context)
@@ -95,4 +116,5 @@ def highlight_page(page: str, lang: str | None, start_line: int, context: str = 
 
     out = io.StringIO()
     fmt.format(tokens(), out)
-    return out.getvalue()
+    hl = {n for n in (hl_lines or []) if start_line <= n}
+    return _wrap_lines(out.getvalue(), hl)

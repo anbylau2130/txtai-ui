@@ -1,11 +1,18 @@
-/* 文件预览抽屉：分页加载、语法高亮、定位到行、Markdown 大纲 */
+/* 文件预览抽屉：Markdown 提供「阅读」（渲染）/「源码」双视图，其他文件只有源码；分页加载、语法高亮、定位到行/章节 */
 
 import { api, errMsg } from "./api.js";
 import { icon } from "./icons.js";
 import { state, setState } from "./state.js";
-import { fmtSize, h, kids, splitPath } from "./util.js";
+import { fmtSize, h, kids, markTerms, splitPath } from "./util.js";
 
 const PAGE = 1200;
+const renderedCache = new Map(); // docId → { html, toc, name }
+export const isMarkdown = (name) => /\.(md|markdown|mdx|rst)$/i.test(name || "");
+
+/** 文档重新入库后调用，清掉渲染缓存 */
+export function invalidateRendered() {
+  renderedCache.clear();
+}
 
 export function Drawer() {
   const backdrop = h("div", { class: "drawer-backdrop hidden", onclick: close });
@@ -21,24 +28,59 @@ export function close() {
   setState({ preview: { ...state.preview, open: false, docId: null } });
 }
 
-export async function openPreview(docId, { lines = null, line = null } = {}) {
+export async function openPreview(docId, { lines = null, line = null, name = "", tab = null } = {}) {
   const target = lines ? lines[0] : line || 1;
-  const p = { open: true, docId, doc: null, data: null, loading: true, error: null, hlLines: lines ? range(lines[0], lines[1]) : [], target, tab: "code", outline: null };
-  setState({ preview: p });
-  // 文件内容和大纲信息分开请求：大纲失败不影响看文件
+  const known = name || renderedCache.get(docId)?.name || state.docs.items.find((d) => d.id === docId)?.name || "";
+  const rendered = renderedCache.get(docId) || null;
+  setState({
+    preview: {
+      open: true, docId, doc: null, data: null, loading: true, error: null,
+      hlLines: lines ? range(lines[0], lines[1]) : [], target, scrollTarget: target,
+      tab: tab || (isMarkdown(known) ? "read" : "code"),
+      rendered, renderedLoading: false, renderedError: null,
+    },
+  });
+  // 三个请求互不阻塞：详情（标题/大纲）、渲染视图（Markdown）、源码首页
   api.get(`/api/documents/${encodeURIComponent(docId)}`)
-    .then((doc) => { if (state.preview.docId === docId) setState({ preview: { ...state.preview, doc } }); })
+    .then((doc) => {
+      if (state.preview.docId !== docId) return;
+      setState({ preview: { ...state.preview, doc, tab: state.preview.tab === "read" && !isMarkdown(doc.name) ? "code" : state.preview.tab } });
+      if (isMarkdown(doc.name) && !renderedCache.has(docId)) loadRendered(docId);
+    })
     .catch((e) => console.warn("文档详情加载失败:", e.message));
+  if (isMarkdown(known) || rendered) loadRendered(docId);
+  loadSource(docId, target, lines ? range(lines[0], lines[1]) : null);
+}
+
+async function loadSource(docId, target, lines) {
   try {
     const start = Math.max(1, target - 80);
     const data = await api.file(docId, { start, end: start + PAGE - 1, lines: lines ? lines.join(",") : "" });
     if (state.preview.docId !== docId) return;
     setState({ preview: { ...state.preview, data, loading: false, error: null } });
-    requestAnimationFrame(() => scrollToLine(target));
+    if (state.preview.tab === "code") requestAnimationFrame(() => scrollToLine(target));
   } catch (e) {
     if (state.preview.docId !== docId) return;
-    console.error("预览加载失败:", e);
+    console.error("源码加载失败:", e);
     setState({ preview: { ...state.preview, loading: false, error: `${e.message}${e.status ? `（HTTP ${e.status}）` : ""}` } });
+  }
+}
+
+async function loadRendered(docId) {
+  if (renderedCache.has(docId)) {
+    setState({ preview: { ...state.preview, rendered: renderedCache.get(docId), renderedLoading: false, renderedError: null } });
+    return;
+  }
+  setState({ preview: { ...state.preview, rendered: null, renderedLoading: true, renderedError: null } });
+  try {
+    const res = await api.get(`/api/documents/${encodeURIComponent(docId)}/rendered`);
+    if (state.preview.docId !== docId) return;
+    renderedCache.set(docId, res);
+    setState({ preview: { ...state.preview, rendered: res, renderedLoading: false } });  // renderRead 会在插入 DOM 后安排 afterRender
+  } catch (e) {
+    if (state.preview.docId !== docId) return;
+    console.error("渲染视图加载失败:", e);
+    setState({ preview: { ...state.preview, renderedLoading: false, renderedError: `${e.message}${e.status ? `（HTTP ${e.status}）` : ""}` } });
   }
 }
 
@@ -53,16 +95,60 @@ async function loadMore(after = true) {
     setState({ preview: { ...state.preview, loading: false, data: after ? { ...d, end: more.end, html: d.html + more.html } : { ...d, start: more.start, html: more.html + d.html } } });
   } catch (e) {
     setState({ preview: { ...p, loading: false } });
+    console.error("加载更多失败:", e);
   }
 }
 
+/* ------------------------------------------------------------------ 定位 */
 function scrollToLine(n) {
-  const el = document.querySelector(`#drawer [id="L-${n}"]`);
+  const el = byId(document.getElementById("drawer"), `L-${n}`);
   if (!el) return;
   el.classList.add("anchor-target");
   el.scrollIntoView({ block: "center" });
 }
 
+/** 渲染视图渲染完/切换后：滚到目标位置（命中行所在的章节），并标出检索词 */
+function afterRender() {
+  const p = state.preview;
+  if (!p.open || p.tab !== "read" || !p.rendered) return;
+  const article = document.querySelector("#drawer .md-view");
+  if (!article) return;
+  for (const t of article.querySelectorAll("table")) if (!t.parentElement.classList.contains("table-wrap")) t.replaceWith(h("div", { class: "table-wrap" }, t.cloneNode(true)));
+  const target = p.scrollTarget;
+  const section = target > 1 ? [...p.rendered.toc].reverse().find((t) => t.line && t.line <= target) : null;
+  const heading = section ? byId(article, section.id) : null;
+  // 检索词标黄：有命中章节时只标该章节内的，避免整篇都是黄块
+  const query = state.view === "search" ? state.search.query : "";
+  if (query) {
+    if (heading) {
+      // 从命中章节的标题起，到下一个同级或更高级标题为止
+      const blocks = Array.from(article.children);
+      let budget = 200;
+      for (let i = blocks.indexOf(heading); i >= 0 && i < blocks.length; i++) {
+        const el = blocks[i];
+        if (el !== heading && /^H[1-6]$/.test(el.tagName) && Number(el.tagName[1]) <= section.level) break;
+        budget -= markTerms(el, query, budget);
+        if (budget <= 0) break;
+      }
+    } else {
+      markTerms(article, query, 300);
+    }
+  }
+  if (heading) {
+    heading.classList.add("anchor-target");
+    heading.scrollIntoView({ block: "start" });
+    return;
+  }
+  const drawerBody = document.querySelector("#drawer .drawer__body");
+  if (drawerBody) drawerBody.scrollTop = 0;
+}
+
+function byId(root, id) {
+  if (!root || id == null) return null;
+  return root.querySelector(`[id="${String(id).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]`);
+}
+
+/* ------------------------------------------------------------------ 渲染 */
 function render() {
   const p = state.preview;
   const el = document.getElementById("drawer");
@@ -72,28 +158,34 @@ function render() {
   if (!p.open) return;
   const d = p.data;
   const doc = p.doc;
-  const name = doc?.name || d?.name || "";
+  const name = doc?.name || p.rendered?.name || d?.name || "";
   const { dir, file } = splitPath(name);
   const title = el.querySelector(".drawer__title");
   title.replaceChildren(...kids([
     h("div", { class: "path" }, dir ? h("span", { class: "dir" }, dir) : null, file || "加载中…"),
     h("div", { class: "sub" }, [doc?.group_path, d ? `${d.total_lines.toLocaleString()} 行` : null, doc ? fmtSize(doc.size) : null, p.hlLines.length ? `命中 L${p.hlLines[0]}–${p.hlLines[p.hlLines.length - 1]}` : null].filter(Boolean).join(" · ")),
   ]));
+  const isMd = isMarkdown(name) || !!p.rendered;
   const tabsEl = el.querySelector(".drawer__tabs");
-  const isMd = /\.(md|markdown|mdx|rst)$/i.test(name);
-  tabsEl.replaceChildren(...kids([
-    h("button", { class: p.tab === "code" ? "on" : "", onclick: () => { setState({ preview: { ...state.preview, tab: "code" } }); } }, "源码"),
-    isMd ? h("button", { class: p.tab === "outline" ? "on" : "", onclick: () => { setState({ preview: { ...state.preview, tab: "outline" } }); } }, "大纲") : null]));
+  const mkTab = (key, label) => h("button", { class: p.tab === key ? "on" : "", onclick: () => switchTab(key) }, label);
+  tabsEl.replaceChildren(...kids([isMd ? mkTab("read", "阅读") : null, mkTab("code", "源码")]));
   tabsEl.style.display = isMd ? "" : "none";
   const body = el.querySelector(".drawer__body");
   const footEl = el.querySelector(".drawer__foot");
-  if (p.tab === "outline" && doc) {
-    body.replaceChildren(h("div", { class: "outline" }, ...outline(doc)));
-    footEl.replaceChildren();
-    return;
-  }
+  if (p.tab === "read" && isMd) renderRead(p, body, footEl);
+  else renderCode(p, d, body, footEl);
+}
+
+function switchTab(tab) {
+  const p = state.preview;
+  setState({ preview: { ...p, tab } });
+  if (tab === "read") requestAnimationFrame(afterRender);
+  else if (tab === "code") requestAnimationFrame(() => scrollToLine(p.target));
+}
+
+function renderCode(p, d, body, footEl) {
   if (p.error && !d) {
-    body.replaceChildren(h("div", { class: "empty" }, h("span", { class: "glyph" }, "!"), h("h3", {}, "预览加载失败"), h("p", { class: "mono", style: { whiteSpace: "pre-wrap", wordBreak: "break-all" } }, p.error),
+    body.replaceChildren(h("div", { class: "empty" }, h("span", { class: "glyph" }, "!"), h("h3", {}, "源码加载失败"), h("p", { class: "mono", style: { whiteSpace: "pre-wrap", wordBreak: "break-all" } }, p.error),
       h("div", { class: "row" }, h("button", { class: "btn btn--primary", onclick: () => openPreview(p.docId, { lines: p.hlLines.length ? [p.hlLines[0], p.hlLines[p.hlLines.length - 1]] : null }) }, icon("refresh", 14), "重试"))));
     footEl.replaceChildren(h("span", {}, `文档 id: ${p.docId}`));
     return;
@@ -103,26 +195,37 @@ function render() {
     d.start > 1 ? h("button", { class: "btn btn--sm loadmore", onclick: () => loadMore(false) }, icon("up", 14), `加载前面的内容（当前从第 ${d.start} 行开始）`) : null,
     h("div", { html: d.html }),
     d.end < d.total_lines ? h("button", { class: "btn btn--sm loadmore", onclick: () => loadMore(true), disabled: p.loading || null }, p.loading ? "加载中…" : `加载更多（已显示到第 ${d.end.toLocaleString()} 行，共 ${d.total_lines.toLocaleString()} 行）`) : null));
-  footEl.replaceChildren(
+  footEl.replaceChildren(...kids([
     h("span", {}, d ? `L${d.start.toLocaleString()}–${d.end.toLocaleString()} / ${d.total_lines.toLocaleString()}` : ""),
     h("div", { style: { marginLeft: "auto", display: "flex", gap: 6 } },
       d?.raw_available ? h("a", { class: "btn btn--sm", href: `/api/documents/${encodeURIComponent(p.docId)}/raw`, target: "_blank" }, icon("external", 13), "打开原文件") : null,
-      p.hlLines.length ? h("button", { class: "btn btn--sm", onclick: () => scrollToLine(p.hlLines[0]) }, "回到命中位置") : null));
+      p.hlLines.length ? h("button", { class: "btn btn--sm", onclick: () => scrollToLine(p.hlLines[0]) }, "回到命中位置") : null),
+  ]));
 }
 
-function outline(doc) {
-  const seen = new Set();
-  const out = [];
-  for (const c of doc.chunk_list || []) {
-    if (!c.heading || seen.has(c.heading + c.lines?.[0])) continue;
-    const parts = c.heading.split(" › ");
-    const title = parts[parts.length - 1];
-    const key = title;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(h("a", { "data-depth": Math.min(parts.length, 5), onclick: () => { setState({ preview: { ...state.preview, tab: "code" } }); requestAnimationFrame(() => { if (c.lines?.[0] < (state.preview.data?.start || 1) || c.lines?.[0] > (state.preview.data?.end || 0)) openPreview(doc.id, { line: c.lines[0] }); else scrollToLine(c.lines[0]); }); } }, title, h("span", { class: "ln" }, `L${c.lines?.[0] ?? ""}`)));
+function renderRead(p, body, footEl) {
+  const section = p.rendered && p.scrollTarget > 1 ? [...p.rendered.toc].reverse().find((t) => t.line && t.line <= p.scrollTarget) : null;
+  if (p.renderedError && !p.rendered) {
+    body.replaceChildren(h("div", { class: "empty" }, h("span", { class: "glyph" }, "!"), h("h3", {}, "渲染视图加载失败"), h("p", { class: "mono", style: { whiteSpace: "pre-wrap", wordBreak: "break-all" } }, p.renderedError),
+      h("div", { class: "row" }, h("button", { class: "btn btn--primary", onclick: () => loadRendered(p.docId) }, icon("refresh", 14), "重试"), h("button", { class: "btn", onclick: () => switchTab("code") }, "改看源码"))));
+  } else if (p.renderedLoading && !p.rendered) {
+    body.replaceChildren(h("div", { class: "empty" }, h("div", { class: "skel" }), h("div", { class: "skel" }), h("div", { class: "skel" }), h("p", { class: "muted", style: { fontSize: 12 } }, "正在渲染 Markdown…（大文档首次需要几秒，之后会缓存）")));
+  } else if (p.rendered) {
+    const toc = p.rendered.toc || [];
+    const outline = toc.length ? h("nav", { class: "md-outline" }, h("div", { class: "md-outline__title" }, "目录"),
+      ...toc.map((t) => h("a", { "data-level": Math.min(t.level, 6), href: "#", onclick: (e) => { e.preventDefault(); const el2 = byId(document.querySelector("#drawer .md-view"), t.id); if (el2) { el2.classList.add("anchor-target"); el2.scrollIntoView({ block: "start" }); } } },
+        h("span", { class: "t" }, t.text), t.line ? h("span", { class: "ln" }, `L${t.line}`) : null))) : null;
+    body.replaceChildren(h("div", { class: "md-wrap" + (toc.length ? "" : " no-outline") }, outline, h("article", { class: "md-view", html: p.rendered.html })));
+    requestAnimationFrame(afterRender);
+  } else {
+    body.replaceChildren();
   }
-  return out.length ? out : [h("div", { class: "muted", style: { padding: 10 } }, "没有识别到标题")];
+  footEl.replaceChildren(...kids([
+    h("span", {}, [p.rendered ? `${p.rendered.chars.toLocaleString()} 字符` : "", section ? `命中位置在章节「${section.text}」` : "", p.hlLines.length ? `L${p.hlLines[0]}–${p.hlLines[p.hlLines.length - 1]}` : ""].filter(Boolean).join(" · ")),
+    h("div", { style: { marginLeft: "auto", display: "flex", gap: 6 } },
+      p.hlLines.length ? h("button", { class: "btn btn--sm", onclick: () => switchTab("code") }, icon("chevron", 13), "在源码中查看命中行") : null,
+      p.data?.raw_available ? h("a", { class: "btn btn--sm", href: `/api/documents/${encodeURIComponent(p.docId)}/raw`, target: "_blank" }, icon("external", 13), "打开原文件") : null),
+  ]));
 }
 
 function range(a, b) {
