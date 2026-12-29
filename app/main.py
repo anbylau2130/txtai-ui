@@ -23,13 +23,32 @@ from .mcp_server import build_mcp
 log = logging.getLogger("kb")
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
-HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-    "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "same-origin",
-    "X-Frame-Options": "DENY",
-}
+
+def _csp() -> dict[str, str]:
+    """安全响应头。index.html 里的内联 import map 需要 CSP 哈希放行，这里在启动时按其实际内容计算。"""
+    import base64
+    import hashlib
+    import re
+
+    script_src = "'self'"
+    try:
+        html = (STATIC / "index.html").read_text("utf-8")
+        m = re.search(r'<script type="importmap">(.*?)</script>', html, re.S)
+        if m:
+            digest = base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode()
+            script_src += f" 'sha256-{digest}'"
+    except OSError:
+        pass
+    return {
+        "Content-Security-Policy": f"default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "same-origin",
+        "X-Frame-Options": "DENY",
+    }
+
+
+HEADERS = _csp()
 
 
 def create_app() -> FastAPI:
@@ -64,6 +83,9 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         for k, v in HEADERS.items():
             response.headers.setdefault(k, v)
+        if request.url.path.startswith("/static/"):
+            # ES 模块之间是相对路径 import，无法逐个加版本号；必须每次协商校验，否则更新后浏览器会混用新旧模块
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @app.exception_handler(StarletteHTTPException)

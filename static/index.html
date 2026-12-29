@@ -6,12 +6,14 @@
   <meta name="color-scheme" content="light dark">
   <title>知识库</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/css/app.css?v=4">
+  <link rel="stylesheet" href="/static/css/app.css?v=5">
+  <!-- 子模块统一版本号：更新代码时只需把下面的 v=5 改掉（服务端会据此自动计算 CSP 哈希） -->
+  <script type="importmap">{"imports":{"./api.js":"./api.js?v=5","./dialogs.js":"./dialogs.js?v=5","./icons.js":"./icons.js?v=5","./jobs.js":"./jobs.js?v=5","./library.js":"./library.js?v=5","./preview.js":"./preview.js?v=5","./search.js":"./search.js?v=5","./sidebar.js":"./sidebar.js?v=5","./state.js":"./state.js?v=5","./toast.js":"./toast.js?v=5","./util.js":"./util.js?v=5"}}</script>
 </head>
 <body>
   <div id="app"><div class="boot"><div class="boot__mark">知</div><p>正在加载…</p></div></div>
   <div id="modal-root"></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
-  <script type="module" src="/static/js/app.js?v=4"></script>
+  <script type="module" src="/static/js/app.js?v=5"></script>
 </body>
 </html>

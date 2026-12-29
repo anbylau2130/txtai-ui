@@ -25,14 +25,14 @@ function buildTree() {
   const byParent = groupsTree();
   const total = state.stats || {};
   const items = [h("div", { class: "tree__item" + (state.selectedGroup === null ? " active" : ""), dataset: { kind: "all" }, onclick: () => selectGroup(null), title: "查看全部文档" },
-    h("span", { class: "tree__caret empty" }, icon("chevron", 12)), h("span", { class: "tree__dot" }),
+    h("span", { class: "tree__caret leaf" }, icon("chevron", 12)), h("span", { class: "tree__dot" }),
     h("span", { class: "tree__name" }, "全部知识库"), h("span", { class: "tree__count" }, total.docs ?? 0))];
   const walk = (parent, depth) => {
     for (const g of byParent.get(parent) || []) {
       const kids = byParent.get(g.id);
       const open = state.expanded.has(g.id);
       items.push(h("div", { class: "tree__item" + (state.selectedGroup === g.id ? " active" : ""), dataset: { kind: g.source?.dir ? "dir" : "" }, title: g.path },
-        h("span", { class: "tree__caret" + (open ? " open" : "") + (kids ? "" : " empty"), onclick: (e) => { e.stopPropagation(); toggle(g.id); } }, icon("chevron", 12)),
+        h("span", { class: "tree__caret" + (open ? " open" : "") + (kids ? "" : " leaf"), onclick: (e) => { e.stopPropagation(); toggle(g.id); } }, icon("chevron", 12)),
         h("span", { class: "tree__dot" }),
         h("span", { class: "tree__name", onclick: () => selectGroup(g.id) }, g.name),
         h("span", { class: "tree__count" }, g.docs),
