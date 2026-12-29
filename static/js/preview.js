@@ -23,17 +23,22 @@ export function close() {
 
 export async function openPreview(docId, { lines = null, line = null } = {}) {
   const target = lines ? lines[0] : line || 1;
-  const p = { open: true, docId, doc: null, data: null, loading: true, hlLines: lines ? range(lines[0], lines[1]) : [], target, tab: "code", outline: null };
+  const p = { open: true, docId, doc: null, data: null, loading: true, error: null, hlLines: lines ? range(lines[0], lines[1]) : [], target, tab: "code", outline: null };
   setState({ preview: p });
+  // 文件内容和大纲信息分开请求：大纲失败不影响看文件
+  api.get(`/api/documents/${encodeURIComponent(docId)}`)
+    .then((doc) => { if (state.preview.docId === docId) setState({ preview: { ...state.preview, doc } }); })
+    .catch((e) => console.warn("文档详情加载失败:", e.message));
   try {
-    const [data, doc] = await Promise.all([
-      api.file(docId, { start: Math.max(1, target - 80), end: Math.max(1, target - 80) + PAGE - 1, lines: lines ? lines.join(",") : "" }),
-      api.get(`/api/documents/${encodeURIComponent(docId)}`),
-    ]);
-    setState({ preview: { ...state.preview, data, doc, loading: false } });
+    const start = Math.max(1, target - 80);
+    const data = await api.file(docId, { start, end: start + PAGE - 1, lines: lines ? lines.join(",") : "" });
+    if (state.preview.docId !== docId) return;
+    setState({ preview: { ...state.preview, data, loading: false, error: null } });
     requestAnimationFrame(() => scrollToLine(target));
   } catch (e) {
-    setState({ preview: { ...state.preview, loading: false, error: errMsg(e) } });
+    if (state.preview.docId !== docId) return;
+    console.error("预览加载失败:", e);
+    setState({ preview: { ...state.preview, loading: false, error: `${e.message}${e.status ? `（HTTP ${e.status}）` : ""}` } });
   }
 }
 
@@ -70,9 +75,10 @@ function render() {
   const name = doc?.name || d?.name || "";
   const { dir, file } = splitPath(name);
   const title = el.querySelector(".drawer__title");
-  title.replaceChildren(
-    h("div", { class: "path" }, dir ? h("span", { class: "dir" }, dir) : null, file),
-    h("div", { class: "sub" }, [doc?.group_path, d ? `${d.total_lines.toLocaleString()} 行` : null, doc ? fmtSize(doc.size) : null, p.hlLines.length ? `命中 L${p.hlLines[0]}–${p.hlLines[p.hlLines.length - 1]}` : null].filter(Boolean).join(" · ")));
+  title.replaceChildren(...kids([
+    h("div", { class: "path" }, dir ? h("span", { class: "dir" }, dir) : null, file || "加载中…"),
+    h("div", { class: "sub" }, [doc?.group_path, d ? `${d.total_lines.toLocaleString()} 行` : null, doc ? fmtSize(doc.size) : null, p.hlLines.length ? `命中 L${p.hlLines[0]}–${p.hlLines[p.hlLines.length - 1]}` : null].filter(Boolean).join(" · ")),
+  ]));
   const tabsEl = el.querySelector(".drawer__tabs");
   const isMd = /\.(md|markdown|mdx|rst)$/i.test(name);
   tabsEl.replaceChildren(...kids([
@@ -84,6 +90,12 @@ function render() {
   if (p.tab === "outline" && doc) {
     body.replaceChildren(h("div", { class: "outline" }, ...outline(doc)));
     footEl.replaceChildren();
+    return;
+  }
+  if (p.error && !d) {
+    body.replaceChildren(h("div", { class: "empty" }, h("span", { class: "glyph" }, "!"), h("h3", {}, "预览加载失败"), h("p", { class: "mono", style: { whiteSpace: "pre-wrap", wordBreak: "break-all" } }, p.error),
+      h("div", { class: "row" }, h("button", { class: "btn btn--primary", onclick: () => openPreview(p.docId, { lines: p.hlLines.length ? [p.hlLines[0], p.hlLines[p.hlLines.length - 1]] : null }) }, icon("refresh", 14), "重试"))));
+    footEl.replaceChildren(h("span", {}, `文档 id: ${p.docId}`));
     return;
   }
   if (p.loading && !d) body.replaceChildren(h("div", { class: "empty" }, h("div", { class: "skel" }), h("div", { class: "skel" })));

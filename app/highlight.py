@@ -76,8 +76,8 @@ def highlight_page(page: str, lang: str | None, start_line: int, context: str = 
     """
     import io
 
-    if len(page) > MAX_HIGHLIGHT_CHARS:
-        return html.escape(page)
+    if len(page) > MAX_HIGHLIGHT_CHARS:  # 超长页不做高亮，但保留换行
+        return "<pre class=\"plain\">" + html.escape(page) + "</pre>"
     fmt = HtmlFormatter(
         linenos="table", linenostart=start_line, lineanchors="L", anchorlinenos=True,
         hl_lines=[n - start_line + 1 for n in (hl_lines or []) if start_line <= n], wrapcode=True, lineseparator="\n",

@@ -147,6 +147,40 @@ server {
             if k % 4 == 0:
                 parts.append("```bash\ndocker compose ps\ndocker compose logs --tail 200 txtai\n```\n")
     (ROOT / "docs" / "运维手册.md").write_text("".join(parts), "utf-8")
+
+    # PDF（手工构造的最小 PDF，含一段中文 PDF 需要字体，这里用英文文本）与 DOCX
+    pdf_text = "BT /F1 18 Tf 72 720 Td (Deployment Guide) Tj ET\n" + "".join(
+        f"BT /F1 11 Tf 72 {700 - i * 16} Td (Section {i}: how to deploy the knowledge base on NAS step by step.) Tj ET\n" for i in range(1, 40)
+    )
+    stream = f"stream\n{pdf_text}endstream".encode("latin-1")
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\n" + stream,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode() + "".join(f"{o:010d} 00000 n \n" for o in offsets).encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    (ROOT / "docs" / "部署指南.pdf").write_bytes(bytes(out))
+
+    import docx
+
+    document = docx.Document()
+    document.add_heading("接口说明", 0)
+    for i in range(1, 30):
+        document.add_heading(f"{i}. 接口{['查询订单', '创建支付', '取消订单', '库存扣减'][i % 4]}", level=1)
+        document.add_paragraph(f"第 {i} 节：该接口用于处理订单系统中的业务逻辑，请求参数包括订单编号与时间戳，返回处理结果。" * 3)
+    table = document.add_table(rows=3, cols=2)
+    for r, (a, b) in enumerate([("字段", "类型"), ("id", "int"), ("status", "string")]):
+        table.cell(r, 0).text, table.cell(r, 1).text = a, b
+    document.save(str(ROOT / "docs" / "接口说明.docx"))
     print("fixture ready:", ROOT)
 
 

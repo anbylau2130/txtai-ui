@@ -300,6 +300,7 @@ tr:hover .rowacts { opacity: 1; }
 .drawer__body { flex: 1; overflow: auto; min-height: 0; }
 .drawer__foot { border-top: 1px solid var(--line); padding: 8px 14px; display: flex; gap: 8px; align-items: center; font: 11px/1 var(--font-mono); color: var(--ink-3); }
 .code-view { font: 12.5px/1.65 var(--font-mono); padding: 10px 0 40px; }
+.code-view pre.plain { margin: 0; padding: 10px 16px 40px 14px; white-space: pre; tab-size: 4; font: 12.5px/1.65 var(--font-mono); background: var(--code-bg); }
 .code-view .loadmore { display: block; width: calc(100% - 20px); margin: 6px 10px; }
 .code-view .anchor-target { animation: flash 1.6s ease; }
 .outline { padding: 10px 6px 30px; }
