@@ -25,6 +25,17 @@ docker compose logs -f txtai
 
 `docker-compose.yml` 只保留结构定义（镜像、端口、卷挂载），所有可调参数都在 `.env`：compose 会自动把它注入容器环境，并用于文件内的 `${VAR}` 替换。`.env` 含密码、已被 `.gitignore` 排除，仓库只提交 `.env.example` 模板；升级代码后 `git pull` 不会碰你的 `.env`，若模板新增了变量，对照 `.env.example` 补充即可。
 
+### 构建加速：依赖离线包（可选）
+
+NAS 访问 PyPI / PyTorch 源慢时，可在有网络的电脑上把依赖提前下载成 wheel 包，构建时完全离线安装：
+
+```bash
+# 在有网络的电脑上、用仓库自带的 Python 3.12 运行（Windows/Linux 均可）
+.venv/Scripts/python.exe scripts/download_wheels.py
+```
+
+生成的 `wheels/`（约 400MB，含 Linux 版 torch）随代码一起拷到 NAS，`docker compose up -d --build` 时检测到 `wheels/.complete` 就不再访问 PyPI / PyTorch 源，直接本地安装；**没有 `wheels/` 时构建自动回退在线安装**，行为与之前完全一致。`requirements.txt` 升级依赖后重跑一次脚本（`wheels/` 已在 `.gitignore` 中，不会提交；注意它会让构建上下文变大，属正常现象）。下载源可用环境变量覆盖：`WHEELS_PYPI_INDEX`、`WHEELS_TORCH_INDEX`。
+
 旧版（Gradio 版）数据与新版格式不兼容：首次启动会把 `data/` 下的 `documents.json`、`groups.json`、`index/`、`uploads/` 整体移入 `data/legacy-<时间>/` 保留，不会删除。重新扫描一次目录即可，之后都是增量。
 
 ## 界面功能

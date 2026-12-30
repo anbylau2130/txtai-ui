@@ -18,3 +18,7 @@ graphify-out/
 
 # 本地配置（含密码），仓库只提交 .env.example 模板
 .env
+
+# 离线构建用的 wheel 包（scripts/download_wheels.py 生成，体积大不进仓库）
+wheels/*
+!wheels/.gitkeep
