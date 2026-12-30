@@ -68,7 +68,8 @@ function render() {
         h("button", { class: "btn", onclick: () => import("./dialogs.js").then((m) => m.dialogUpload()) }, icon("upload", 15), "上传"),
         h("button", { class: "btn", onclick: () => import("./dialogs.js").then((m) => m.dialogNote()) }, icon("note", 15), "笔记")))];
   }
-  const showGroup = !state.selectedGroup;
+  // 根目录下混排所有分组的文档，最需要「分组」列；选中具体分组时才隐藏
+  const showGroup = !state.selectedGroup || state.selectedGroup === "default";
   const allChecked = d.items.length && d.items.every((x) => d.selected.has(x.id));
   const table = h("table", { class: "table" },
     h("thead", {}, h("tr", {},
@@ -111,7 +112,7 @@ function row(x, showGroup) {
       h("span", { class: "ficon", "data-lang": ext }, extLabel(ext)),
       h("span", { class: "name", title: x.name }, dir ? h("span", { class: "dir" }, dir) : null, file),
       x.kind === "note" ? h("span", { class: "tag" }, "笔记") : x.kind === "upload" ? h("span", { class: "tag" }, "上传") : null)),
-    showGroup ? h("td", { class: "hide-sm muted", style: { fontSize: 12 } }, x.group_path) : null,
+    showGroup ? h("td", { class: "hide-sm muted", style: { fontSize: 12, whiteSpace: "nowrap" }, title: x.group_path }, x.group_path) : null,
     h("td", { class: "num hide-sm" }, x.chunks),
     h("td", { class: "num hide-sm" }, x.lines ? x.lines.toLocaleString() : "—"),
     h("td", { class: "num hide-sm" }, fmtSize(x.size)),

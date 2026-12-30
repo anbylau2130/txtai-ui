@@ -5,7 +5,7 @@
 - 索引常驻内存，uvicorn **必须 `--workers 1`**；首次启动下载 `BAAI/bge-small-zh-v1.5`（约 95MB，默认 `HF_ENDPOINT=https://hf-mirror.com`）。
 
 ## 开发命令
-- 用 `.venv\Scripts\python.exe`：系统 Python 缺 `txtai` 和 `pymdown-extensions`；venv 内 29 个 unittest 全部通过。
+- 用 `.venv\Scripts\python.exe`：系统 Python 缺 `txtai` 和 `pymdown-extensions`；单测全部通过（单测本身不依赖 txtai/torch，只需要 markdown、pymdown-extensions、pygments）。
 - 单测：`.venv\Scripts\python.exe -m unittest discover -s tests -t .`；单文件：`.venv\Scripts\python.exe -m unittest tests.test_store`。
 - 本地启动：设置 `DATA_DIR`、`PROJECT_ROOT`、`HF_HOME`、`KB_PASSWORD`（空=免鉴权），再运行 `.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 7860 --workers 1`；容器用 `docker compose up -d --build`。
 - E2E（需服务已启动）：先 `python scripts/dev_fixture.py` 生成 `local-projects/demo`，再 `.venv\Scripts\python.exe scripts/e2e_check.py --password <密码>`。

@@ -25,8 +25,9 @@ docker compose logs -f txtai
 
 ## 界面功能
 
-- **分组树**：多级分组，检索父分组自动包含子分组
+- **分组树**：单一「根目录」下的多级分组，检索父分组自动包含子分组；有子分组的行前是 `+ / −`，点它展开/收起，点行选中
 - **目录扫描**：逐级浏览选择目录；扫描前显示文件数、大小、预计耗时、会被跳过的文件；增量扫描只处理变化的文件
+- **导入规则**：gitignore 语法的排除规则（默认排除编译产物与 `node_modules/`、`dist/`、`bin/` 等），界面里可改；命中规则的上传被拒绝，重新扫描时已入库的命中文档会被移除。详见 [docs/import-rules.md](docs/import-rules.md)
 - **上传 / 笔记**：txt / md / pdf / docx / 各类代码文件；大文件入库前提示预计耗时
 - **检索**：结果带文件路径、行号范围、所在方法/章节、相关度；代码高亮；一键打开文件并定位到命中行
 - **预览**：Markdown 有「阅读」视图（渲染后的页面 + 可点击目录，检索命中时自动滚到所在章节）和「源码」视图（行号 + 语法高亮，命中行高亮）；其他文件只有源码；大文件分页加载
@@ -100,7 +101,8 @@ curl http://<NAS_IP>:7860/api/health
 | `EMBED_BACKEND` | local | `openai` 启用云端嵌入，需同时设置 `EMBED_API_BASE/KEY/MODEL`，可选 `EMBED_API_BATCH` |
 | `EMBED_API_ALLOW_PRIVATE` | 0 | 云端地址指向内网/本机时需显式设为 1 |
 | `CHUNK_TMIN` / `CHUNK_TMAX` | 60 / 450 | 每段 token 数的下限 / 上限 |
-| `SCAN_MAX_MB` | 2 | 目录扫描跳过的文件大小上限 |
+| `SCAN_MAX_MB` | 代码默认 2 | 目录扫描跳过的文件大小上限。**注意：仓库自带的 compose 里设为 10**——10MB 文本约 1.1 万段，在低功耗 NAS 上单个文件要几十分钟，入库慢时优先把它调回 2 |
+| `SCAN_IGNORE` | 未设 | 部署级导入规则（gitignore 语法，多行用 `\n` 分隔）。设置后界面里的规则不再生效 |
 | `LARGE_FILE_MB` | 1 | 上传时超过此大小提示预计耗时 |
 | `SCAN_EXTS` / `SCAN_SKIP_GLOBS` / `SCAN_SKIP_DIRS` | 内置 | 自定义扩展名 / 跳过规则（逗号分隔） |
 | `OMP_NUM_THREADS` | 自动 | 不设则用满全部核心 |
@@ -112,6 +114,6 @@ curl http://<NAS_IP>:7860/api/health
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -t .          # 单元测试（切块 / 存储 / Markdown 渲染与净化）
+python -m unittest discover -s tests -t .          # 单元测试（切块 / 存储 / 导入规则匹配器 / Markdown 渲染与净化）
 python scripts/e2e_check.py --password <密码>      # 端到端检查（需服务已启动）
 ```

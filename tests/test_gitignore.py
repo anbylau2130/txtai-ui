@@ -66,7 +66,9 @@ class GitignoreTest(unittest.TestCase):
         r = self.rules("*.log\n!keep.log")
         self.assertTrue(r.ignored("a.log"))
         self.assertFalse(r.ignored("keep.log"))
-        self.assertEqual(r.matched_rule("keep.log"), "!keep.log")
+        # 例外规则"决定"了结果，但路径并未被忽略：提示用接口必须返回 None，否则上传会被误拒
+        self.assertIsNone(r.matched_rule("keep.log"))
+        self.assertIsNone(r.match_name("keep.log"))
 
     def test_last_rule_wins(self):
         r = self.rules("!*.dll\n*.dll")
@@ -80,6 +82,20 @@ class GitignoreTest(unittest.TestCase):
         self.assertTrue(r.ignored("build", is_dir=True))
         # 文件求值时父目录已忽略 → 仍被忽略
         self.assertTrue(r.ignored("build/keep.txt"))
+        self.assertEqual(r.matched_rule("build/keep.txt"), "build/")  # 原因是父目录规则
+
+    def test_dir_cache_does_not_leak_between_siblings(self):
+        # 目录判定按路径缓存：build/ 被忽略，前缀相同但不是它的 buildx/ 不受影响
+        r = self.rules("build/")
+        self.assertTrue(r.ignored("build/a.o"))
+        self.assertTrue(r.ignored("build/deep/b.o"))
+        self.assertFalse(r.ignored("buildx/a.o"))
+        self.assertFalse(r.ignored("buildx", is_dir=True))
+        self.assertTrue(r.ignored("src/build/a.o"))  # 非锚定目录规则在任意层级生效
+        # 重新包含的目录：目录本身不忽略，其下文件也不忽略
+        r2 = self.rules("vendor/\n!vendor/")
+        self.assertFalse(r2.ignored("vendor/x.go"))
+        self.assertIsNone(r2.matched_rule("vendor/x.go"))
 
     def test_escaped(self):
         r = self.rules("\\#hash\n\\!bang")
@@ -87,10 +103,27 @@ class GitignoreTest(unittest.TestCase):
         self.assertTrue(r.ignored("!bang"))
         self.assertFalse(r.ignored("hash"))
 
+    def test_escaped_wildcard_is_literal(self):
+        r = self.rules("\\*literal.md")
+        self.assertTrue(r.ignored("*literal.md"))
+        self.assertFalse(r.ignored("abc.md"))  # 转义后的 * 是字面量，不是通配符
+        r2 = self.rules("a\\?b.txt")
+        self.assertTrue(r2.ignored("a?b.txt"))
+        self.assertFalse(r2.ignored("axb.txt"))
+
+    def test_invalid_character_class_rejected_at_parse(self):
+        # 非法字符类必须在保存（解析）时就被拒绝，而不是等到扫描时抛 re.error
+        with self.assertRaises(ValueError):
+            self.rules("*.cs\n[z-a]")
+        with self.assertRaises(ValueError):
+            self.rules("!*.dll\nx[1-0].txt")
+        # 未闭合的 [ 按字面量处理，不算错误
+        self.assertFalse(self.rules("[").ignored("x"))
+
     def test_matched_rule_text(self):
         r = self.rules("# c\n*.dll\n!keep.dll")
         self.assertEqual(r.matched_rule("x.dll"), "*.dll")
-        self.assertEqual(r.matched_rule("keep.dll"), "!keep.dll")
+        self.assertIsNone(r.matched_rule("keep.dll"))  # 被例外重新包含 → 未被忽略
         self.assertIsNone(r.matched_rule("x.txt"))
 
     def test_match_name_for_upload(self):
@@ -98,6 +131,22 @@ class GitignoreTest(unittest.TestCase):
         self.assertEqual(r.match_name("foo.dll"), "*.dll")
         self.assertIsNone(r.match_name("foo.py"))
         self.assertIsNone(r.match_name("node_modules"))  # 目录规则对文件名求值不命中
+        # 上传场景：被 ! 例外的文件不能被拒绝（回归：此前返回 "!keep.dll" 导致误拒）
+        r2 = self.rules("*.dll\n!keep.dll")
+        self.assertIsNone(r2.match_name("keep.dll"))
+        self.assertEqual(r2.match_name("other.dll"), "*.dll")
+
+    def test_many_rules_many_files_is_fast(self):
+        import time
+        from app.gitignore import DEFAULT_IGNORE_RULES
+        r = self.rules(DEFAULT_IGNORE_RULES + "\n*.log\n!keep.log\n**/tmp/\n/src/generated/**\n*.designer.cs\n")
+        paths = [f"proj/src/module{i % 37}/sub/File{i}.cs" for i in range(5000)] + [f"node_modules/pkg{i}/index.js" for i in range(1000)]
+        t = time.time()
+        n = sum(r.ignored(p) for p in paths)
+        elapsed = time.time() - t
+        self.assertEqual(n, 1000)
+        # 修复前本机约 700–1700 路径/秒；放宽到 5000/秒，避免慢机器上偶发失败
+        self.assertGreater(len(paths) / elapsed, 5000, f"匹配过慢：{elapsed:.2f}s 处理 {len(paths)} 个路径")
 
     def test_empty(self):
         r = self.rules("")

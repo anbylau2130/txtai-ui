@@ -26,6 +26,15 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.s.delete_group(DEFAULT_GROUP)
 
+    def test_root_group_rename_ok_but_cannot_move(self):
+        a = self.s.create_group("订单系统")  # 新分组默认挂在根目录下
+        self.assertEqual(a["parent"], DEFAULT_GROUP)
+        renamed = self.s.update_group(DEFAULT_GROUP, "新根目录", parent=None)  # 只改名 + "移到根目录" = 不动，允许
+        self.assertEqual((renamed["name"], renamed["parent"]), ("新根目录", None))
+        with self.assertRaises(ValueError):  # 根目录是唯一顶层，不能挂到别的分组下
+            self.s.update_group(DEFAULT_GROUP, parent=a["id"])
+        self.assertEqual(self.s.group_path(a["id"]), "订单系统")  # 路径不带根目录名
+
     def test_chunk_refcounts(self):
         doc1 = {"id": "d1", "group": DEFAULT_GROUP, "chunks": ["h1", "h2"]}
         doc2 = {"id": "d2", "group": DEFAULT_GROUP, "chunks": ["h2", "h3"]}

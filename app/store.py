@@ -145,13 +145,18 @@ class Store:
                 if not name:
                     raise ValueError("分组名称不能为空")
                 g["name"] = name[:80]
-            if parent is not _UNSET and gid != DEFAULT_GROUP:
+            if parent is not _UNSET:
                 parent = parent or DEFAULT_GROUP
-                if parent not in self.data["groups"]:
-                    raise ValueError("父分组不存在")
-                if parent in self.subtree(gid):
-                    raise ValueError("不能把分组移动到它自己或它的子分组下")
-                g["parent"] = parent
+                if gid == DEFAULT_GROUP:
+                    # 根目录是唯一顶层：只改名、不能挂到别的分组下（"移到根目录"等于不动，允许）
+                    if parent != DEFAULT_GROUP:
+                        raise ValueError("根目录不能移动")
+                else:
+                    if parent not in self.data["groups"]:
+                        raise ValueError("父分组不存在")
+                    if parent in self.subtree(gid):
+                        raise ValueError("不能把分组移动到它自己或它的子分组下")
+                    g["parent"] = parent
             self._touch()
             self.save(force=True)
             return g
@@ -163,7 +168,7 @@ class Store:
         """
         with self.lock:
             if gid == DEFAULT_GROUP:
-                raise ValueError("默认分组不能删除")
+                raise ValueError("根目录不能删除")
             if gid not in self.data["groups"]:
                 raise ValueError("分组不存在")
             if move_docs_to and move_docs_to not in self.data["groups"]:

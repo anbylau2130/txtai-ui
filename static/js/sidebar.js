@@ -11,7 +11,7 @@ export function selectGroup(gid) {
     selectedGroup: target, view: "library", sidebarOpen: false,
     expanded: expandedWithAncestors(target),
     docs: { ...state.docs, page: 1, q: "", selected: new Set() },
-    search: { ...state.search, scope: target },
+    search: { ...state.search, scope: target === "default" ? "__all__" : target }, // 根目录 = 全部知识库
   });
   window.dispatchEvent(new CustomEvent("kb:refresh", { detail: { docs: true } }));
 }

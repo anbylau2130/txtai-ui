@@ -26,7 +26,8 @@ export function Topbar() {
   } };
 }
 
-function flattenGroups(parent = null, depth = 0, out = []) {
+function flattenGroups(parent = "default", depth = 0, out = []) {
+  // 根目录本身就是「全部知识库」（上面已有 __all__ 选项），这里只列它的子孙，避免下拉里出现两个等价项
   const kids = state.groups.filter((g) => g.parent === parent).sort((a, b) => a.name.localeCompare(b.name, "zh"));
   for (const g of kids) { out.push([g, depth]); flattenGroups(g.id, depth + 1, out); }
   return out;

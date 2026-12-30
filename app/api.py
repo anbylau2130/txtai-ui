@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .auth import COOKIE, Auth
+from .gitignore import DEFAULT_IGNORE_RULES, IgnoreRules
 from .highlight import highlight_inline, highlight_page, lang_for
 from .kb import KnowledgeBase
 from .store import _UNSET
@@ -316,7 +317,6 @@ class IgnoreIn(BaseModel):
 
 @router.get("/settings/ignore", dependencies=[Depends(guard)])
 async def get_ignore_rules(kb: KnowledgeBase = Depends(get_kb)):
-    from .gitignore import DEFAULT_IGNORE_RULES
     env = kb.cfg.ignore_rules_env
     return {
         "rules": kb.store.ignore_rules(),
@@ -333,6 +333,10 @@ async def set_ignore_rules(body: IgnoreIn, kb: KnowledgeBase = Depends(get_kb)):
     for line in body.rules:
         if len(line) > 500:
             raise HTTPException(400, "单条规则不能超过 500 字符")
+    try:
+        IgnoreRules(body.rules)  # 先编译一遍：非法规则（如 [z-a]）在这里拒绝，而不是等到扫描时才报错
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     kb.store.set_ignore_rules(body.rules)
     kb.ignore()  # 使缓存失效，下次扫描即用新规则
     return {"ok": True, "rules": kb.store.ignore_rules()}

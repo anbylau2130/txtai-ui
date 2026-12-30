@@ -16,10 +16,13 @@ jobs:
           python-version: '3.12'
           cache: pip
 
-      - name: Install dependencies
+      # 单测只依赖这三个轻量包（版本与 requirements.txt 一致）。
+      # 不装完整 requirements.txt：那会在 Linux 上拉取 CUDA 版 torch（数 GB），
+      # 而依赖是否可安装由下面的 docker build 校验覆盖（Dockerfile 用的是 CPU 版 torch 源）。
+      - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install markdown==3.11.5 pymdown-extensions==14.1 pygments==2.21.1
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -t .

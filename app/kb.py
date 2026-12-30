@@ -525,11 +525,23 @@ class KnowledgeBase:
             job.progress(files=1)
         seen = {str(p) for p, _ in files}
         ign = self.ignore()
-        gone_docs = [d for d in existing.values() if d["path"] not in seen]
-        # 命中导入规则的历史文档也一并移除（规则可能是在入库之后才加的）
-        by_rule = [d for d in existing.values()
-                   if d["path"] in seen and ign.ignored(str(Path(d["path"]).relative_to(target)).replace("\\", "/"))]
-        rule_removed = gone_docs + by_rule
+        # 这次没有入库的历史文档分三类移除，日志分别报告（规则可能是在入库之后才加的）
+        gone_docs: list[dict] = []  # 文件已不存在
+        by_rule: list[dict] = []  # 命中导入规则
+        filtered: list[dict] = []  # 其他扫描条件：扩展名、大小上限、跳过规则
+        for d in existing.values():
+            if d["path"] in seen:
+                continue
+            p = Path(d["path"])
+            if not p.exists():
+                gone_docs.append(d)
+                continue
+            try:
+                rel_doc = str(p.relative_to(target)).replace("\\", "/")
+            except ValueError:
+                rel_doc = ""
+            (by_rule if rel_doc and ign.ignored(rel_doc) else filtered).append(d)
+        rule_removed = gone_docs + by_rule + filtered
         removed_ids = {d["id"] for d in rule_removed}
         with self._write:
             orphans = self.store.remove_docs(list(removed_ids))
@@ -545,6 +557,8 @@ class KnowledgeBase:
             job.info(f"🗑 已移除 {len(gone_docs)} 个不存在的文件")
         if by_rule:
             job.info(f"🗑 已按导入规则移除 {len(by_rule)} 个文档")
+        if filtered:
+            job.info(f"🗑 已移除 {len(filtered)} 个不再符合扫描条件的文件（扩展名 / 大小上限 / 跳过规则）")
         self._record_rate(job)
         return {"files": len(files), "indexed": ok, "unchanged": unchanged, "removed": len(rule_removed), "failed": failed,
                 "chunks_new": new, "chunks_reused": reused, "skipped_large": large[:50]}

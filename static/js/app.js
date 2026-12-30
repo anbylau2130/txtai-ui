@@ -139,12 +139,19 @@ async function loadStats() {
   } catch (e) { toast(errMsg(e), "err"); }
 }
 
+let firstGroups = true;
 async function loadGroups() {
   try {
     const r = await api.get("/api/groups");
     const groups = r.groups || [];
     const selected = state.selectedGroup && groups.some((g) => g.id === state.selectedGroup) ? state.selectedGroup : "default";
-    setState({ groups, selectedGroup: selected });
+    const patch = { groups, selectedGroup: selected };
+    // 首次加载：根目录默认展开，否则侧栏只有一行折叠的「根目录」，看不出有哪些分组
+    if (firstGroups) {
+      firstGroups = false;
+      if (!state.expanded.size && groups.some((g) => g.parent === "default")) patch.expanded = new Set(["default"]);
+    }
+    setState(patch);
   } catch (e) { toast(errMsg(e), "err"); }
 }
 
