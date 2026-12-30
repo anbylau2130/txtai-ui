@@ -1,37 +1,23 @@
+# 配置说明：所有可调参数都在 .env 文件里（首次部署：cp .env.example .env 并修改密码）
+# 本文件只保留结构定义（镜像、端口、卷挂载）；.env 里的全部变量会自动注入容器环境
 services:
   txtai:
-    build: .
+    build:
+      context: .
+      args:
+        # 默认走国内镜像源方便 NAS 构建；境外网络可改官方源（见 .env.example 的「构建源」）
+        BASE_IMAGE: ${DOCKER_BASE_IMAGE:-docker.1ms.run/library/python:3.12-slim}
+        PIP_INDEX: ${PIP_INDEX:-https://mirrors.aliyun.com/pypi/simple/}
     container_name: txtai
     ports:
-      - "7860:7860"
+      - "${KB_PORT:-7860}:7860"
+    # .env 由 docker compose 自动加载：既注入容器环境，也用于本文件里的 ${VAR} 替换
+    env_file:
+      - .env
     environment:
-      # ===== 账号密码（请修改）=====
-      - KB_USERNAME=admin
-      - KB_PASSWORD=please-change-me
-      # ===== 嵌入模型 =====
-      - MODEL_NAME=BAAI/bge-small-zh-v1.5
-      # ONNX int8 量化：入库/检索提速，首次启动自动导出（约 1 分钟）。设为 0 关闭
-      - KB_ONNX=1
-      # ===== 云端嵌入 API（可选，默认关闭；开启后文件内容会发送到该服务）=====
-      # - EMBED_BACKEND=openai
-      # - EMBED_API_BASE=https://api.siliconflow.cn/v1
-      # - EMBED_API_KEY=sk-xxxx
-      # - EMBED_API_MODEL=BAAI/bge-m3
-      # - EMBED_API_BATCH=16
-      # ===== 切块参数（token 数；每段落在 [TMIN, TMAX] 之间）=====
-      - CHUNK_TMIN=60
-      - CHUNK_TMAX=450
-      # ===== 目录扫描 =====
-      - PROJECT_ROOT=/projects
-      # 超过该大小（MB）的文件在目录扫描中跳过（会在扫描预览里列出）
-      - SCAN_MAX_MB=10
-      # ===== 线程：留空自动用满全部核心（N150 = 4）=====
-      # - OMP_NUM_THREADS=4
-      # ===== 镜像源 / 模型缓存 =====
-      - HF_ENDPOINT=https://hf-mirror.com
-      - HF_HOME=/models
-      # 模型下载完成后、NAS 不方便联网时可打开，跳过启动时的在线检查
-      # - HF_HUB_OFFLINE=1
+      # 容器内部路径：跟随下方 volumes，固定写在这里，不放 .env
+      PROJECT_ROOT: /projects
+      HF_HOME: /models
     volumes:
       - ./data:/data
       - ./models:/models

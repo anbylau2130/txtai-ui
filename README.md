@@ -11,7 +11,9 @@
 ## 部署
 
 ```bash
-# 1. 把代码目录放到 NAS，编辑 docker-compose.yml 里的 KB_PASSWORD
+# 1. 把代码目录放到 NAS，进入目录后创建配置文件并修改密码
+cp .env.example .env
+#    编辑 .env：必改 KB_PASSWORD；端口、模型、扫描参数等也都在这里调（见下方「导入规则」与「环境变量」）
 # 2. 把要入库的代码/文档放到 ./projects（容器内为 /projects，只读）
 # 3. 构建并启动
 docker compose up -d --build
@@ -19,7 +21,9 @@ docker compose up -d --build
 docker compose logs -f txtai
 ```
 
-浏览器打开 `http://<NAS_IP>:7860`。
+浏览器打开 `http://<NAS_IP>:7860`（端口在 `.env` 的 `KB_PORT` 里改）。
+
+`docker-compose.yml` 只保留结构定义（镜像、端口、卷挂载），所有可调参数都在 `.env`：compose 会自动把它注入容器环境，并用于文件内的 `${VAR}` 替换。`.env` 含密码、已被 `.gitignore` 排除，仓库只提交 `.env.example` 模板；升级代码后 `git pull` 不会碰你的 `.env`，若模板新增了变量，对照 `.env.example` 补充即可。
 
 旧版（Gradio 版）数据与新版格式不兼容：首次启动会把 `data/` 下的 `documents.json`、`groups.json`、`index/`、`uploads/` 整体移入 `data/legacy-<时间>/` 保留，不会删除。重新扫描一次目录即可，之后都是增量。
 
@@ -156,6 +160,8 @@ curl http://<NAS_IP>:7860/api/health
 
 ## 环境变量
 
+统一在 `.env` 里设置（`cp .env.example .env`，全部变量带注释见该模板）；下表是速查，"默认"指未设置时的行为。`PROJECT_ROOT=/projects`、`HF_HOME=/models` 是跟随卷挂载的容器内部路径，固定写在 `docker-compose.yml` 里。
+
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `KB_USERNAME` / `KB_PASSWORD` | admin / 空 | 登录账号；**密码为空则关闭鉴权**（仅建议可信内网） |
@@ -164,7 +170,7 @@ curl http://<NAS_IP>:7860/api/health
 | `EMBED_BACKEND` | local | `openai` 启用云端嵌入，需同时设置 `EMBED_API_BASE/KEY/MODEL`，可选 `EMBED_API_BATCH` |
 | `EMBED_API_ALLOW_PRIVATE` | 0 | 云端地址指向内网/本机时需显式设为 1 |
 | `CHUNK_TMIN` / `CHUNK_TMAX` | 60 / 450 | 每段 token 数的下限 / 上限 |
-| `SCAN_MAX_MB` | 代码默认 2 | 目录扫描跳过的文件大小上限。**注意：仓库自带的 compose 里设为 10**——10MB 文本约 1.1 万段，在低功耗 NAS 上单个文件要几十分钟，入库慢时优先把它调回 2 |
+| `SCAN_MAX_MB` | 代码默认 2 | 目录扫描跳过的文件大小上限。**注意：自带的 `.env` 里设为 10**——10MB 文本约 1.1 万段，在低功耗 NAS 上单个文件要几十分钟，入库慢时优先把它调回 2 |
 | `SCAN_IGNORE` | 未设 | 部署级导入规则（gitignore 语法，多行用 `\n` 分隔）。设置后界面里的规则不再生效 |
 | `LARGE_FILE_MB` | 1 | 上传时超过此大小提示预计耗时 |
 | `SCAN_EXTS` / `SCAN_SKIP_GLOBS` / `SCAN_SKIP_DIRS` | 内置 | 自定义扩展名 / 跳过规则（逗号分隔） |
