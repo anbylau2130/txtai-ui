@@ -27,5 +27,7 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -t .
 
+      # Dockerfile 默认用国内镜像站（基础镜像 docker.1ms.run、pip 阿里云源）方便 NAS 构建；
+      # GitHub 的境外 runner 访问镜像站会被拒绝（实测 403），这里通过构建参数切回官方源。
       - name: Docker build check
-        run: docker build -t kb-app:ci .
+        run: docker build --build-arg BASE_IMAGE=python:3.12-slim --build-arg PIP_INDEX=https://pypi.org/simple -t kb-app:ci .
