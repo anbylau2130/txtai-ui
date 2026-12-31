@@ -1,11 +1,22 @@
 /* 通用工具：DOM 构建、格式化、命中词标记 */
 
+/** style 对象里的数字值浏览器会直接忽略（CSS 值必须带单位），这里统一补上 px。
+ *  无单位属性（lineHeight、opacity、zIndex、flex 等）除外。 */
+const UNITLESS = new Set(["lineHeight", "opacity", "zIndex", "flex", "flexGrow", "flexShrink", "order", "fontWeight", "zoom"]);
+
+function applyStyle(el, style) {
+  for (const [k, v] of Object.entries(style)) {
+    if (v == null) continue;
+    el.style[k] = typeof v === "number" && !UNITLESS.has(k) ? `${v}px` : v;
+  }
+}
+
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === "class") el.className = v;
-    else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+    else if (k === "style" && typeof v === "object") applyStyle(el, v);
     else if (k === "html") el.innerHTML = v; // 仅用于服务端已转义的 HTML（Pygments 输出）
     else if (k === "dataset") Object.assign(el.dataset, v);
     else if (k === "ref" && typeof v === "function") v(el);

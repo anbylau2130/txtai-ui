@@ -254,7 +254,7 @@ export function dialogScan() {
     const ta = h("textarea", { class: "textarea", spellcheck: false, style: { minHeight: 220, fontFamily: "var(--font-mono)", fontSize: 12, lineHeight: 1.6 } });
     const err = h("div", { class: "form-error" });
     const inheritBtn = h("button", { class: "btn", onclick: async () => { try { const r = await api.get(`/api/settings/ignore?group_id=${encodeURIComponent(parentGid)}`); ta.value = (r.effective || []).join("\n"); } catch (e) { toast(errMsg(e), "err"); } } }, "填入父分组当前规则");
-    const clearBtn = h("button", { class: "btn", onclick: () => { ta.value = ""; } }, "清空（恢复继承）");
+    const clearBtn = h("button", { class: "btn", title: "清空编辑框；直接「使用这些规则」= 不单独设置，新分组跟随父分组", onclick: () => { ta.value = ""; } }, "清空");
     const saveBtn = h("button", { class: "btn btn--primary", onclick: () => { rules = ta.value.split("\n"); updateRulesLabel(); rm.close(); refreshPreview(); } }, icon("check"), "使用这些规则");
     const rm = modal({
       title: "本次扫描的导入规则", wide: true,
@@ -348,8 +348,16 @@ export function dialogIgnoreRules({ gid = null } = {}) {
   const err = h("div", { class: "form-error" });
   const status = h("div", { class: "hint", style: { marginTop: 6 } });
   const ok = h("button", { class: "btn btn--primary", onclick: submit }, icon("check"), "保存");
-  const useInherit = h("button", { class: "btn", onclick: async () => { ta.value = ""; updateCount(); await save([]); } }, "恢复继承");
-  const fillInherited = h("button", { class: "btn", title: "把当前实际生效的规则（含继承来的）填入编辑框，在它基础上修改", onclick: async () => { try { const r = await api.get(`/api/settings/ignore?group_id=${encodeURIComponent(target)}`); ta.value = (r.effective || []).join("\n"); updateCount(); toast("已填入当前生效的规则，可在此基础上修改", "ok"); } catch (e) { toast(errMsg(e), "err"); } } }, "复制当前生效的规则");
+  let loaded = null; // GET 的返回：rules（自己的）/ effective（实际生效的）/ inherited / source
+  const useInherit = h("button", { class: "btn", title: "清空这个分组自己的规则，回到跟随父分组（根目录则回到默认规则）", onclick: async () => {
+    err.textContent = "";
+    try {
+      await save([]);
+      toast(`已恢复：「${state.groups.find((g) => g.id === target)?.path || "根目录"}」现在跟随父分组 / 默认规则`, "ok");
+      m.close();
+      window.dispatchEvent(new CustomEvent("kb:refresh", { detail: { groups: true } }));
+    } catch (e) { err.textContent = errMsg(e); }
+  } }, "恢复继承");
   const m = modal({
     title: "导入规则",
     wide: true,
@@ -359,29 +367,36 @@ export function dialogIgnoreRules({ gid = null } = {}) {
       h("p", { class: "muted", style: { margin: "0 0 10px", fontSize: 12 } },
         "gitignore 语法：每行一条规则。", h("code", {}, "*.dll"), " 排除扩展名；", h("code", {}, "bin/"), " 只排除目录；",
         h("code", {}, "/build"), " 锚定到扫描目录的根；", h("code", {}, "**/temp"), " 跨目录匹配；", h("code", {}, "!keep.log"), " 表示例外（重新包含）；",
-        h("code", {}, "#"), " 开头是注释。"),
+        h("code", {}, "#"), " 开头是注释。只收某类文件：", h("code", {}, "*"), " → ", h("code", {}, "!*/"), " → ", h("code", {}, "!*.cs"), "。"),
       ta, count, err,
       h("div", { class: "copyrow", style: { marginTop: 10 } },
         h("span", { class: "muted", style: { fontSize: 12 } }, "当前支持入库的扩展名："),
         h("span", { class: "muted mono", style: { fontSize: 11 } }, (state.stats?.limits?.exts || []).join(" "))),
     ],
     footer: [
-      h("button", { class: "btn", onclick: async () => { try { const r = await api.get(`/api/settings/ignore?group_id=${encodeURIComponent(target)}`); ta.value = (r.default || []).join("\n"); updateCount(); } catch (e) { toast(errMsg(e), "err"); } } }, "填入默认规则"),
-      fillInherited, useInherit,
+      h("button", { class: "btn", title: "用系统默认规则替换编辑框内容（需点保存才生效）", onclick: () => { if (loaded) { ta.value = (loaded.default || []).join("\n"); updateCount(); } } }, "填入默认规则"),
+      useInherit,
       h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
   });
   const updateCount = () => {
     const lines = ta.value.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#"));
-    count.textContent = lines.length ? `${lines.length} 条规则生效` : "没有自己的规则 → 继承父分组";
+    count.textContent = lines.length ? `${lines.length} 条规则` : "编辑框为空：保存 = 清除这个分组自己的规则，回到跟随父分组 / 默认规则";
   };
   ta.addEventListener("input", updateCount);
   async function load() {
     try {
       const r = await api.get(`/api/settings/ignore?group_id=${encodeURIComponent(target)}`);
-      ta.value = (r.rules || []).join("\n");  // 只显示该分组自己的规则；继承来的不显示（否则会被固化）
-      if (r.inherited) status.append(h("span", {}, "（未单独设置，当前继承父分组 / 默认规则）"));
+      loaded = r;
+      // 打开即显示“当前实际生效的规则”（自己设的就是自己的，否则是继承 / 默认的），用户在它基础上直接改。
+      // 保存时把编辑框内容存成本分组自己的规则；想回到跟随父分组用「恢复继承」。
+      ta.value = (r.inherited ? r.effective : r.rules || []).join("\n");
+      const isRoot = target === "default";
+      if (r.source === "env") status.append(h("span", {}, "（当前由环境变量 SCAN_IGNORE 控制，见下方说明）"));
+      else if (!r.inherited) status.append(h("span", {}, "（这个分组自己设置的规则）"));
+      else status.append(h("span", {}, isRoot ? "（当前使用系统默认规则）" : "（当前跟随父分组 / 默认规则，保存后变成本分组自己的规则）"));
+      useInherit.disabled = r.inherited || r.source === "env";  // 本来就在跟随，没什么可恢复的
       if (r.source === "env") {
-        ta.disabled = true; ok.disabled = true; useInherit.disabled = true; fillInherited.disabled = true;
+        ta.disabled = true; ok.disabled = true;
         err.textContent = "当前由环境变量 SCAN_IGNORE 控制规则，界面修改不生效；请修改容器环境变量后重启。";
       }
       updateCount();
