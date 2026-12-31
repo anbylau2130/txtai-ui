@@ -23,6 +23,8 @@ docker compose logs -f txtai
 
 浏览器打开 `http://<NAS_IP>:7860`（端口在 `.env` 的 `KB_PORT` 里改）。
 
+升级代码并重建容器后，在侧栏左下角「接入」对话框的「版本」一栏能看到**界面版本号**（如 `界面 v16`，与仓库 `static/index.html` 里的 `v=N` 一致），用它确认浏览器拿到的是新界面。
+
 `docker-compose.yml` 只保留结构定义（镜像、端口、卷挂载），所有可调参数都在 `.env`：compose 会自动把它注入容器环境，并用于文件内的 `${VAR}` 替换。`.env` 含密码、已被 `.gitignore` 排除，仓库只提交 `.env.example` 模板；升级代码后 `git pull` 不会碰你的 `.env`，若模板新增了变量，对照 `.env.example` 补充即可。
 
 ### 构建加速：依赖离线包（可选）
@@ -204,7 +206,7 @@ curl http://<NAS_IP>:7860/api/health
 | `EMBED_API_ALLOW_PRIVATE` | 0 | 云端地址指向内网/本机时需显式设为 1 |
 | `CHUNK_TMIN` / `CHUNK_TMAX` | 60 / 450 | 每段 token 数的下限 / 上限 |
 | `SCAN_MAX_MB` | 代码默认 2 | 目录扫描跳过的文件大小上限。**注意：自带的 `.env` 里设为 10**——10MB 文本约 1.1 万段，在低功耗 NAS 上单个文件要几十分钟，入库慢时优先把它调回 2 |
-| `SCAN_IGNORE` | 未设 | 部署级导入规则（gitignore 语法，多行用 `\n` 分隔）。设置后界面里的规则不再生效 |
+| `SCAN_IGNORE` | 未设 | 部署级导入规则（gitignore 语法，多行用 `\n` 分隔）。设置后界面里的规则不再生效：规则对话框变为只读并显示这套规则；想在界面里按分组改，删掉它并重建容器 |
 | `LARGE_FILE_MB` | 1 | 上传时超过此大小提示预计耗时 |
 | `SCAN_EXTS` / `SCAN_SKIP_GLOBS` / `SCAN_SKIP_DIRS` | 内置 | 自定义扩展名 / 跳过规则（逗号分隔） |
 | `OMP_NUM_THREADS` | 自动 | 不设则用满全部核心 |

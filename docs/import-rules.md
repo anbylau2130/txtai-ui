@@ -95,8 +95,8 @@ kb.json  groups[gid].ignore_rules / scan_max_mb          SCAN_IGNORE 环境变�
 
 ### `app/api.py`
 
-- `GET /api/settings/ignore?group_id=`（省略 = 根目录）→ `{ group_id, group_path, rules, effective, inherited, default, source, exts }`
-  - `rules` 是该分组**自己**的规则，`effective` 是实际生效的（继承后的），`inherited` = 自己没配置
+- `GET /api/settings/ignore?group_id=`（省略 = 根目录）→ `{ group_id, group_path, rules, effective, env_rules, inherited, default, source, exts }`
+  - `rules` 是该分组**自己**的规则，`effective` 是实际生效的（继承后的），`inherited` = 自己没配置；`source === "env"` 时真正生效的是 `env_rules`（来自 `SCAN_IGNORE`）
 - `PUT /api/settings/ignore?group_id=` body `{ rules: [...] }` → 校验（≤500 行、单行 ≤500 字符、**每条规则都能编译**——非法字符类如 `[z-a]` 返回 400 并指出是哪条）后保存；`rules: []` = 清除、恢复继承
 - `POST /api/ingest/scan` 新增可选 `ignore_rules` / `scan_max_mb`，随扫描写入目标分组
 - `POST /api/ingest/upload` 新增可选 `paths`（与 `files` 一一对应的表单项）：选文件夹上传时是文件在文件夹内的相对路径，用来保留目录结构并按分组规则匹配；单文件上传可不传
@@ -109,7 +109,7 @@ kb.json  groups[gid].ignore_rules / scan_max_mb          SCAN_IGNORE 环境变�
   - 标题下显示“作用分组：A › B”，未单独设置时注明“当前继承父分组 / 默认规则”；
   - textarea 只显示该分组自己的规则（不把继承来的写进去，否则之后父分组改了它不会跟着变）；
   - 「填入默认规则」「复制当前生效的规则」（把继承来的填进来再改）「恢复继承」（清空并保存）；
-  - `source === "env"` 时禁用编辑并提示改环境变量后重启。
+  - `source === "env"`（容器设置了 `SCAN_IGNORE`）时编辑框只读，**显示的是环境变量里的那套规则**（真正生效的），并提示：删掉 `.env` 里的 `SCAN_IGNORE`、重建容器后才能在界面里改。
 - `static/js/dialogs.js` `dialogScan()`：扫描对话框新增「导入规则」按钮和「单文件大小上限」输入
   - 规则编辑是**本地**的：只改预览，不落盘；点「开始扫描并入库」时随请求写入**新建的分组**；
   - 预览按当前父分组（或你填的规则/上限）实时刷新，标注“继承父分组 / 已为本次扫描单独设置 N 条规则”。

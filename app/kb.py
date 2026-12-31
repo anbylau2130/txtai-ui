@@ -18,6 +18,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from . import ui_version
 from .chunking import ALL_EXTS, BINARY_DOC_EXTS, MARKDOWN_EXTS, chunk_text, decode_bytes, detect_kind, extract_text, normalize
 from .config import Config
 from .engine import Engine
@@ -692,7 +693,7 @@ class KnowledgeBase:
         cfg = self.cfg
         rate = self.store.rate(self.engine.encoder_id)
         return {
-            "version": cfg.version, "title": cfg.title, "backend": cfg.backend_label(), "encoder_id": self.engine.encoder_id,
+            "version": cfg.version, "ui": ui_version(), "title": cfg.title, "backend": cfg.backend_label(), "encoder_id": self.engine.encoder_id,
             "cloud": {"base": cfg.embed_api_base, "model": cfg.embed_api_model} if cfg.cloud else None,
             "docs": len(self.store.data["docs"]), "groups": len(self.store.data["groups"]), "chunks": self.store.chunk_count,
             "index_chunks": self.engine.count(), "index_bytes": dir_size(cfg.index_dir),

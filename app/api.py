@@ -344,6 +344,7 @@ async def get_ignore_rules(kb: KnowledgeBase = Depends(get_kb), group_id: str | 
     g = kb.store.group(gid)
     if not g:
         raise HTTPException(404, "分组不存在")
+    env_rules = kb.cfg.ignore_rules_env.strip()
     return {
         "group_id": gid,
         "group_path": kb.store.group_path(gid),
@@ -351,7 +352,8 @@ async def get_ignore_rules(kb: KnowledgeBase = Depends(get_kb), group_id: str | 
         "effective": kb.store.effective_ignore_rules(gid),  # 实际生效的（继承后的）
         "inherited": not kb.store.ignore_rules(gid),
         "default": DEFAULT_IGNORE_RULES.splitlines(),
-        "source": "env" if kb.cfg.ignore_rules_env.strip() else "ui",
+        "source": "env" if env_rules else "ui",
+        "env_rules": env_rules.splitlines() if env_rules else [],  # source=env 时真正生效的是这一套（KnowledgeBase.ignore 接管）
         "exts": sorted(kb.cfg.exts),
     }
 

@@ -16,7 +16,8 @@ export function modal({ title, body, footer, wide, onClose }) {
     footer ? h("div", { class: "modal__foot" }, footer) : null);
   const bg = h("div", { class: "modal-bg", style: { zIndex: ++z }, onclick: (e) => { if (e.target === bg) close(); } }, box);
   document.getElementById("modal-root").append(bg);
-  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  // Esc 关闭。输入法正在组字时的 Esc（取消候选 / 切英文）不能关：isComposing / keyCode 229 都是浏览器标记的“这个键被输入法消费了”
+  const onKey = (e) => { if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) { e.stopPropagation(); close(); } };
   window.addEventListener("keydown", onKey, true);
   const prevFocus = document.activeElement;
   (box.querySelector("input:not([type=file]),textarea,select") || closeBtn).focus();
@@ -40,7 +41,7 @@ export function showMenu(x, y, items) {
   el.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
   const dismiss = () => { el.remove(); window.removeEventListener("pointerdown", outside, true); window.removeEventListener("keydown", esc, true); };
   const outside = (e) => { if (!el.contains(e.target)) dismiss(); };
-  const esc = (e) => { if (e.key === "Escape") dismiss(); };
+  const esc = (e) => { if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) dismiss(); };
   setTimeout(() => { window.addEventListener("pointerdown", outside, true); window.addEventListener("keydown", esc, true); }, 0);
 }
 
@@ -401,7 +402,8 @@ export function dialogIgnoreRules({ gid = null } = {}) {
   const err = h("div", { class: "form-error" });
   const status = h("div", { class: "hint", style: { marginTop: 6 } });
   const ok = h("button", { class: "btn btn--primary", onclick: submit }, icon("check"), "保存");
-  let loaded = null; // GET 的返回：rules（自己的）/ effective（实际生效的）/ inherited / source
+  let loaded = null; // GET 的返回：rules（自己的）/ effective（实际生效的）/ env_rules（环境变量的）/ inherited / source
+  const fillDefault = h("button", { class: "btn", title: "用系统默认规则替换编辑框内容（需点保存才生效）", onclick: () => { if (loaded) { ta.value = (loaded.default || []).join("\n"); updateCount(); } } }, "填入默认规则");
   const useInherit = h("button", { class: "btn", title: "清空这个分组自己的规则，回到跟随父分组（根目录则回到默认规则）", onclick: async () => {
     err.textContent = "";
     try {
@@ -427,7 +429,7 @@ export function dialogIgnoreRules({ gid = null } = {}) {
         h("span", { class: "muted mono", style: { fontSize: 11 } }, (state.stats?.limits?.exts || []).join(" "))),
     ],
     footer: [
-      h("button", { class: "btn", title: "用系统默认规则替换编辑框内容（需点保存才生效）", onclick: () => { if (loaded) { ta.value = (loaded.default || []).join("\n"); updateCount(); } } }, "填入默认规则"),
+      fillDefault,
       useInherit,
       h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
   });
@@ -440,17 +442,20 @@ export function dialogIgnoreRules({ gid = null } = {}) {
     try {
       const r = await api.get(`/api/settings/ignore?group_id=${encodeURIComponent(target)}`);
       loaded = r;
-      // 打开即显示“当前实际生效的规则”（自己设的就是自己的，否则是继承 / 默认的），用户在它基础上直接改。
-      // 保存时把编辑框内容存成本分组自己的规则；想回到跟随父分组用「恢复继承」。
-      ta.value = (r.inherited ? r.effective : r.rules || []).join("\n");
       const isRoot = target === "default";
-      if (r.source === "env") status.append(h("span", {}, "（当前由环境变量 SCAN_IGNORE 控制，见下方说明）"));
-      else if (!r.inherited) status.append(h("span", {}, "（这个分组自己设置的规则）"));
-      else status.append(h("span", {}, isRoot ? "（当前使用系统默认规则）" : "（当前跟随父分组 / 默认规则，保存后变成本分组自己的规则）"));
-      useInherit.disabled = r.inherited || r.source === "env";  // 本来就在跟随，没什么可恢复的
       if (r.source === "env") {
-        ta.disabled = true; ok.disabled = true;
-        err.textContent = "当前由环境变量 SCAN_IGNORE 控制规则，界面修改不生效；请修改容器环境变量后重启。";
+        // 环境变量是部署级覆盖，界面里改不了。编辑框要显示「真正生效的」那套规则，而不是一套并没生效的分组规则
+        ta.value = (r.env_rules || []).join("\n");
+        ta.disabled = true; ok.disabled = true; fillDefault.disabled = true; useInherit.disabled = true;
+        status.append(h("span", {}, "（只读：由容器环境变量 SCAN_IGNORE 控制）"));
+        err.textContent = "规则由容器环境变量 SCAN_IGNORE 统一控制，这里改不了。想在界面里按分组管理规则：删掉 .env 里的 SCAN_IGNORE 这一行，再执行 docker compose up -d 重建容器。";
+      } else {
+        // 打开即显示“当前实际生效的规则”（自己设的就是自己的，否则是继承 / 默认的），用户在它基础上直接改。
+        // 保存时把编辑框内容存成本分组自己的规则；想回到跟随父分组用「恢复继承」。
+        ta.value = (r.inherited ? r.effective : r.rules || []).join("\n");
+        if (!r.inherited) status.append(h("span", {}, "（这个分组自己设置的规则）"));
+        else status.append(h("span", {}, isRoot ? "（当前使用系统默认规则）" : "（当前跟随父分组 / 默认规则，保存后变成本分组自己的规则）"));
+        useInherit.disabled = r.inherited;  // 本来就在跟随，没什么可恢复的
       }
       updateCount();
     } catch (e) { err.textContent = errMsg(e); }
@@ -506,7 +511,9 @@ export function dialogAbout() {
       h("dt", {}, "嵌入后端"), h("dd", {}, s.backend || "—"),
       h("dt", {}, "片段 / 文档"), h("dd", {}, `${s.chunks ?? 0} / ${s.docs ?? 0}`),
       h("dt", {}, "编码速度"), h("dd", {}, s.rate ? `${s.rate.toFixed(1)} 段/秒` : "尚未测得"),
-      h("dt", {}, "版本"), h("dd", {}, s.version || "")),
+      // 「界面 vN」= 前端资源版本号（static/index.html 的 v=N），升级后在这里核对浏览器拿到的是不是新版
+      h("dt", {}, "版本"), h("dd", { title: "「界面 vN」是前端资源版本号，与仓库 static/index.html 里的 v=N 一致；升级后在这里核对是否已是新版" },
+        s.version || "", s.ui ? h("span", { class: "muted", style: { marginLeft: 8 } }, `界面 ${s.ui}`) : null)),
     h("div", { class: "copyrow" }, h("b", {}, "MCP 服务（给其他大模型用）"), h("span", { class: "muted mono" }, `${origin}/mcp`)),
     h("p", { class: "muted", style: { margin: "0 0 8px", fontSize: 12 } }, "在 Cursor / Cherry Studio / Claude Code / Cline 等客户端中添加：传输方式选 Streamable HTTP，地址如上，请求头 Authorization: Bearer <你的 KB_PASSWORD>。提供 4 个工具：kb_search、kb_list_groups、kb_list_documents、kb_read_document。"),
     tabs,
