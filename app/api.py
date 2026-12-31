@@ -145,9 +145,12 @@ async def list_dirs(path: str = "", kb: KnowledgeBase = Depends(get_kb)):
 
 
 @router.get("/projects/preview", dependencies=[Depends(guard)])
-async def scan_preview(path: str = "", kb: KnowledgeBase = Depends(get_kb)):
+async def scan_preview(path: str = "", group_id: str | None = None, ignore_rules: str | None = None,
+                       scan_max_mb: float | None = None, kb: KnowledgeBase = Depends(get_kb)):
+    """扫描预览。按 group_id 的规则预览；也可直接传 ignore_rules（换行分隔）与 scan_max_mb 预览尚未保存的设置。"""
     try:
-        return await asyncio.to_thread(kb.scan_preview, path)
+        rules = ignore_rules.split("\n") if ignore_rules is not None else None
+        return await asyncio.to_thread(kb.scan_preview, path, group_id, rules, scan_max_mb)
     except Exception as e:
         raise _err(e)
 
@@ -155,10 +158,13 @@ async def scan_preview(path: str = "", kb: KnowledgeBase = Depends(get_kb)):
 # ====================================================================== 入库
 class ScanIn(BaseModel):
     path: str | None = None
-    group_id: str | None = None
+    group_id: str | None = None  # 给出时重扫该分组（忽略 path/name/parent_id）
     name: str | None = None
     parent_id: str | None = None
     force: bool = False
+    # 可选：写入目标分组的扫描设置。不传 = 不改；ignore_rules 传 [] = 清除并恢复继承
+    ignore_rules: list[str] | None = None
+    scan_max_mb: float | None = None
 
 
 class NoteIn(BaseModel):
@@ -174,7 +180,8 @@ def _job(job) -> dict:
 @router.post("/ingest/scan", dependencies=[Depends(guard)], status_code=202)
 async def ingest_scan(body: ScanIn, kb: KnowledgeBase = Depends(get_kb)):
     try:
-        return _job(kb.submit_scan(body.path, body.group_id, body.name, body.parent_id, body.force))
+        return _job(kb.submit_scan(body.path, body.group_id, body.name, body.parent_id, body.force,
+                                   body.ignore_rules, body.scan_max_mb))
     except Exception as e:
         raise _err(e)
 
@@ -310,36 +317,50 @@ async def search_get(q: str, limit: int = 10, group_id: str | None = None, raw: 
     return await asyncio.to_thread(_decorate, res)
 
 
-# ====================================================================== 导入规则（gitignore 风格）
+# ====================================================================== 导入规则（gitignore 风格，按分组继承）
 class IgnoreIn(BaseModel):
-    rules: list[str]
+    rules: list[str]  # 空列表 = 清除该分组自己的规则，恢复继承父分组
+
+
+def _validate_rules(rules: list[str]) -> None:
+    if len(rules) > 500:
+        raise HTTPException(400, "规则不能超过 500 行")
+    for line in rules:
+        if len(line) > 500:
+            raise HTTPException(400, "单条规则不能超过 500 字符")
+    try:
+        IgnoreRules(rules)  # 先编译一遍：非法规则（如 [z-a]）在这里拒绝，而不是等到扫描时才报错
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @router.get("/settings/ignore", dependencies=[Depends(guard)])
-async def get_ignore_rules(kb: KnowledgeBase = Depends(get_kb)):
-    env = kb.cfg.ignore_rules_env
+async def get_ignore_rules(kb: KnowledgeBase = Depends(get_kb), group_id: str | None = None):
+    """某个分组自身配置的规则及其生效规则。group_id 省略时指根目录。"""
+    gid = group_id or "default"
+    g = kb.store.group(gid)
+    if not g:
+        raise HTTPException(404, "分组不存在")
     return {
-        "rules": kb.store.ignore_rules(),
+        "group_id": gid,
+        "group_path": kb.store.group_path(gid),
+        "rules": kb.store.ignore_rules(gid),  # 自己配置的；空 = 继承
+        "effective": kb.store.effective_ignore_rules(gid),  # 实际生效的（继承后的）
+        "inherited": not kb.store.ignore_rules(gid),
         "default": DEFAULT_IGNORE_RULES.splitlines(),
-        "source": "env" if env.strip() else "ui",
+        "source": "env" if kb.cfg.ignore_rules_env.strip() else "ui",
         "exts": sorted(kb.cfg.exts),
     }
 
 
 @router.put("/settings/ignore", dependencies=[Depends(guard)])
-async def set_ignore_rules(body: IgnoreIn, kb: KnowledgeBase = Depends(get_kb)):
-    if len(body.rules) > 500:
-        raise HTTPException(400, "规则不能超过 500 行")
-    for line in body.rules:
-        if len(line) > 500:
-            raise HTTPException(400, "单条规则不能超过 500 字符")
-    try:
-        IgnoreRules(body.rules)  # 先编译一遍：非法规则（如 [z-a]）在这里拒绝，而不是等到扫描时才报错
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    kb.store.set_ignore_rules(body.rules)
-    kb.ignore()  # 使缓存失效，下次扫描即用新规则
-    return {"ok": True, "rules": kb.store.ignore_rules()}
+async def set_ignore_rules(body: IgnoreIn, kb: KnowledgeBase = Depends(get_kb), group_id: str | None = None):
+    _validate_rules(body.rules)
+    gid = group_id or "default"
+    if not kb.store.group(gid):
+        raise HTTPException(404, "分组不存在")
+    kb.store.set_ignore_rules(body.rules, gid)
+    return {"ok": True, "group_id": gid, "rules": kb.store.ignore_rules(gid), "effective": kb.store.effective_ignore_rules(gid)}
 
 
 # ====================================================================== 后台任务

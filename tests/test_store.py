@@ -88,19 +88,79 @@ class StoreTest(unittest.TestCase):
 
     def test_ignore_rules_default_and_persist(self):
         from app.gitignore import DEFAULT_IGNORE_RULES
-        default = DEFAULT_IGNORE_RULES.splitlines()
-        self.assertEqual(self.s.ignore_rules(), default)  # 新建即默认规则
-        self.s.set_ignore_rules(["*.dll", "*.pdb"])
+        # 新建库：根目录没有自己的规则，生效规则回落到默认
+        self.assertEqual(self.s.ignore_rules(), [])
+        self.assertEqual(self.s.effective_ignore_rules(), DEFAULT_IGNORE_RULES.splitlines())
+        self.s.set_ignore_rules(["*.dll", "*.pdb"])  # 省略 gid = 根目录
         s2 = Store(self.dir / "kb.json")
         self.assertEqual(s2.ignore_rules(), ["*.dll", "*.pdb"])  # 持久化往返
+        self.assertEqual(s2.effective_ignore_rules(), ["*.dll", "*.pdb"])  # 省略 gid = 根目录
+        self.assertEqual(s2.effective_ignore_rules("nonexistent"), DEFAULT_IGNORE_RULES.splitlines())  # 未知分组 → 默认
+
+    def test_ignore_rules_per_group_inherit(self):
+        """规则按分组存放：子分组没配置就继承父分组，一直向上到根目录；清除 = 恢复继承。"""
+        self.s.set_ignore_rules(["*.dll"])  # 根目录
+        proj = self.s.create_group("代码项目")
+        docs = self.s.create_group("文档库")
+        sub = self.s.create_group("支付模块", parent=proj["id"])
+        self.assertEqual(self.s.ignore_rules(proj["id"]), [])  # 还没配置
+        self.assertEqual(self.s.effective_ignore_rules(proj["id"]), ["*.dll"])  # 继承根目录
+        self.s.set_ignore_rules(["*", "!*/", "!*.cs"], proj["id"])
+        self.assertEqual(self.s.effective_ignore_rules(proj["id"]), ["*", "!*/", "!*.cs"])
+        self.assertEqual(self.s.effective_ignore_rules(sub["id"]), ["*", "!*/", "!*.cs"])  # 子分组继承父分组
+        self.assertEqual(self.s.effective_ignore_rules(docs["id"]), ["*.dll"])  # 兄弟分组不受影响
+        self.assertEqual(self.s.effective_ignore_rules(), ["*.dll"])  # 根目录不受影响
+        self.s.set_ignore_rules(["*.md"], docs["id"])
+        self.assertEqual(self.s.effective_ignore_rules(docs["id"]), ["*.md"])
+        self.s.set_ignore_rules([], proj["id"])  # 清除 → 恢复继承
+        self.assertEqual(self.s.ignore_rules(proj["id"]), [])
+        self.assertEqual(self.s.effective_ignore_rules(proj["id"]), ["*.dll"])
+        self.assertEqual(self.s.effective_ignore_rules(sub["id"]), ["*.dll"])  # 子分组跟着恢复继承
+        with self.assertRaises(ValueError):
+            self.s.set_ignore_rules(["x"], "no-such-group")
+        # 持久化往返
+        s2 = Store(self.dir / "kb.json")
+        self.assertEqual(s2.effective_ignore_rules(sub["id"]), ["*.dll"])
+        self.assertEqual(s2.effective_ignore_rules(docs["id"]), ["*.md"])
+
+    def test_scan_max_mb_per_group(self):
+        """单文件大小上限同样按分组继承；0 = 清除。"""
+        self.s.set_scan_settings(DEFAULT_GROUP, scan_max_mb=2)
+        a = self.s.create_group("A")
+        b = self.s.create_group("B", parent=a["id"])
+        self.assertEqual(self.s.group(a["id"]).get("scan_max_mb"), None)  # 未设置
+        self.s.set_scan_settings(a["id"], scan_max_mb=20)
+        self.assertEqual(self.s.group(a["id"])["scan_max_mb"], 20.0)
+        self.s.set_scan_settings(b["id"], ignore_rules=["*.log"], scan_max_mb=0)  # 0 = 清除上限，只写规则
+        self.assertEqual(self.s.group(b["id"]).get("scan_max_mb"), None)
+        self.assertEqual(self.s.ignore_rules(b["id"]), ["*.log"])
 
     def test_ignore_rules_migration_from_old_data(self):
+        """旧版把规则放在 kb.json 顶层：用户改过的搬到根目录分组，没改过的（等于默认）不搬。"""
         import json
-        old = {"version": 2, "encoder": None, "groups": {"default": {"id": "default", "name": "根目录", "parent": None}}, "docs": {}, "rates": {}}
-        (self.dir / "kb.json").write_text(json.dumps(old), "utf-8")
-        s2 = Store(self.dir / "kb.json")
         from app.gitignore import DEFAULT_IGNORE_RULES
-        self.assertEqual(s2.ignore_rules(), DEFAULT_IGNORE_RULES.splitlines())  # 旧数据自动填充默认规则
+
+        def load_with(top_rules):
+            old = {"version": 2, "encoder": None, "groups": {"default": {"id": "default", "name": "根目录", "parent": None}}, "docs": {}, "rates": {}}
+            if top_rules is not None:
+                old["ignore_rules"] = top_rules
+            (self.dir / "kb.json").write_text(json.dumps(old), "utf-8")
+            return Store(self.dir / "kb.json")
+
+        s2 = load_with(None)  # 更老的数据：没有这个键
+        self.assertEqual(s2.ignore_rules(), [])
+        self.assertEqual(s2.effective_ignore_rules(), DEFAULT_IGNORE_RULES.splitlines())
+
+        s3 = load_with(DEFAULT_IGNORE_RULES.splitlines())  # 旧版自动填充的默认值：不算用户改过
+        self.assertEqual(s3.ignore_rules(), [])
+        self.assertEqual(s3.effective_ignore_rules(), DEFAULT_IGNORE_RULES.splitlines())
+
+        s4 = load_with(["*", "!*/", "!*.cs"])  # 用户改过的规则 → 搬到根目录
+        self.assertEqual(s4.ignore_rules(), ["*", "!*/", "!*.cs"])
+        self.assertEqual(s4.effective_ignore_rules(), ["*", "!*/", "!*.cs"])
+        kid = s4.create_group("子分组")
+        self.assertEqual(s4.effective_ignore_rules(kid["id"]), ["*", "!*/", "!*.cs"])  # 子分组继承迁移后的根目录规则
+        self.assertNotIn("ignore_rules", s4.data)  # 顶层键不再保留
 
 
 if __name__ == "__main__":

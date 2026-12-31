@@ -218,30 +218,78 @@ export function dialogNote() {
 export function dialogScan() {
   let path = "";
   let preview = null;
+  // 这次扫描的规则：null = 不设置（新建的分组继承父分组）；数组 = 写入新分组自己的规则
+  let rules = null;
+  let maxMb = null;
   const crumbs = h("div", { class: "picker__crumbs" });
   const listEl = h("div", { class: "picker__list" });
   const info = h("div", { class: "picker__info" });
   const name = h("input", { class: "input", placeholder: "留空则使用目录名", maxlength: 80 });
   const group = groupSelect(state.selectedGroup);
+  group.addEventListener("change", () => refreshPreview());  // 父分组变了 → 继承的规则可能变，重新预览
+  const rulesLabel = h("span", { class: "muted", style: { fontSize: 12 } });
+  const rulesBtn = h("button", { class: "btn btn--sm", onclick: () => dialogScanRules() }, icon("filter", 13), "导入规则");
+  const maxInput = h("input", { class: "input", type: "number", min: 1, max: 1024, step: 1, placeholder: "继承父分组", style: { width: 150 }, onchange: () => { const v = parseFloat(maxInput.value); maxMb = v > 0 ? v : null; refreshPreview(); } });
   const ok = h("button", { class: "btn btn--primary", onclick: submit, disabled: true }, icon("folderScan"), "开始扫描并入库");
   const m = modal({
     title: "扫描项目目录", wide: true,
-    body: [h("div", { class: "picker" }, h("div", { class: "picker__nav" }, crumbs, listEl), info), field("分组名称", name, "扫描结果放进这个分组；以后可一键重新扫描，只会处理变化的文件。"), field("父分组", group)],
+    body: [
+      h("div", { class: "picker" }, h("div", { class: "picker__nav" }, crumbs, listEl), info),
+      field("分组名称", name, "扫描结果放进这个分组；以后可一键重新扫描，只会处理变化的文件。"),
+      h("div", { class: "field" }, h("label", {}, "父分组"),
+        h("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" } }, group, rulesBtn, rulesLabel),
+        h("div", { class: "hint" }, "新分组默认继承父分组的导入规则；点「导入规则」可以为它单独设置（比如这个目录只收 .cs），保存进新分组。")),
+      h("div", { class: "field" }, h("label", {}, "单文件大小上限（MB）"), maxInput,
+        h("div", { class: "hint" }, "留空则继承父分组 / 全局设置。代码项目建议 2，文档库可以放大。")),
+    ],
     footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
   });
+  const updateRulesLabel = () => {
+    const n = (rules || []).filter((l) => l.trim() && !l.trim().startsWith("#")).length;
+    rulesLabel.textContent = rules ? `（已为本次扫描单独设置 ${n} 条规则）` : "（继承父分组）";
+  };
+  /** 为这次要新建的分组编辑规则。只改本地变量 + 预览，不落盘；提交扫描时才写入新分组。 */
+  function dialogScanRules() {
+    const parentGid = group.value || "default";
+    const ta = h("textarea", { class: "textarea", spellcheck: false, style: { minHeight: 220, fontFamily: "var(--font-mono)", fontSize: 12, lineHeight: 1.6 } });
+    const err = h("div", { class: "form-error" });
+    const inheritBtn = h("button", { class: "btn", onclick: async () => { try { const r = await api.get(`/api/settings/ignore?group_id=${encodeURIComponent(parentGid)}`); ta.value = (r.effective || []).join("\n"); } catch (e) { toast(errMsg(e), "err"); } } }, "填入父分组当前规则");
+    const clearBtn = h("button", { class: "btn", onclick: () => { ta.value = ""; } }, "清空（恢复继承）");
+    const saveBtn = h("button", { class: "btn btn--primary", onclick: () => { rules = ta.value.split("\n"); updateRulesLabel(); rm.close(); refreshPreview(); } }, icon("check"), "使用这些规则");
+    const rm = modal({
+      title: "本次扫描的导入规则", wide: true,
+      body: [
+        h("p", { class: "muted", style: { margin: "0 0 8px", fontSize: 12 } }, "这些规则会保存到新建的分组上，之后重扫也用它；留空则继承父分组「", state.groups.find((g) => g.id === parentGid)?.path || "根目录", "」。"),
+        h("p", { class: "muted", style: { margin: "0 0 10px", fontSize: 12 } }, "只收某类文件用「全部忽略 + 例外」：", h("code", {}, "*"), " → ", h("code", {}, "!*/"), " → ", h("code", {}, "!*.cs"), "。"),
+        ta, err],
+      footer: [inheritBtn, clearBtn, h("button", { class: "btn", onclick: () => rm.close() }, "取消"), saveBtn],
+    });
+    // 先显示父分组生效的规则作为起点（若之前已设置过则用之前的）
+    if (rules) ta.value = rules.join("\n");
+    else api.get(`/api/settings/ignore?group_id=${encodeURIComponent(parentGid)}`).then((r) => { if (!rules) ta.value = (r.effective || []).join("\n"); }).catch(() => {});
+  }
+  updateRulesLabel();
   async function navigate(p) {
     path = p;
-    name.value = p ? p.split("/").pop() : "";
+    name.value = p ? p.split("/").slice(-1)[0] : "";
     crumbs.replaceChildren(...renderCrumbs());
     listEl.replaceChildren(h("div", { class: "muted", style: { padding: 10 } }, "加载中…"));
     info.replaceChildren();
     ok.disabled = true;
+    await refreshPreview();
+  }
+  async function refreshPreview() {
+    if (!path && path !== "") return;
+    info.replaceChildren(h("div", { class: "muted", style: { padding: 10 } }, "加载中…"));
     try {
-      const [dirs, pv] = await Promise.all([api.get(`/api/projects/dirs?path=${encodeURIComponent(p)}`), api.get(`/api/projects/preview?path=${encodeURIComponent(p)}`)]);
+      const params = new URLSearchParams({ path, group_id: group.value || "default" });
+      if (rules) params.set("ignore_rules", rules.join("\n"));
+      if (maxMb) params.set("scan_max_mb", String(maxMb));
+      const [dirs, pv] = await Promise.all([api.get(`/api/projects/dirs?path=${encodeURIComponent(path)}`), api.get(`/api/projects/preview?${params}`)]);
       preview = pv;
       listEl.replaceChildren(...kids([
-        p ? h("div", { class: "dir up", onclick: () => navigate(p.split("/").slice(0, -1).join("/")) }, icon("up", 16), "返回上级") : null,
-        dirs.dirs.length ? dirs.dirs.map((d) => h("div", { class: "dir", onclick: () => navigate(d.path) }, icon("folder", 16), d.name, h("span", { class: "muted", style: { marginLeft: "auto", fontFamily: "var(--font-mono)", fontSize: 11 } }, "▸"))) : h("div", { class: "muted", style: { padding: 10 } }, p ? "没有子目录" : "项目根目录下没有子目录（请检查 projects 挂载）"),
+        path ? h("div", { class: "dir up", onclick: () => navigate(path.split("/").slice(0, -1).join("/")) }, icon("up", 16), "返回上级") : null,
+        dirs.dirs.length ? dirs.dirs.map((d) => h("div", { class: "dir", onclick: () => navigate(d.path) }, icon("folder", 16), d.name, h("span", { class: "muted", style: { marginLeft: "auto", fontFamily: "var(--font-mono)", fontSize: 11 } }, "▸"))) : h("div", { class: "muted", style: { padding: 10 } }, path ? "没有子目录" : "项目根目录下没有子目录（请检查 projects 挂载）"),
       ]));
       info.replaceChildren(...kids(renderInfo(pv)));
       ok.disabled = !(pv.files > 0);
@@ -271,7 +319,8 @@ export function dialogScan() {
   async function submit() {
     ok.disabled = true;
     try {
-      const job = await api.post("/api/ingest/scan", { path, name: name.value.trim() || null, parent_id: group.value || null });
+      const job = await api.post("/api/ingest/scan", { path, name: name.value.trim() || null, parent_id: group.value || null,
+        ignore_rules: rules === null ? null : rules.filter((l) => l !== ""), scan_max_mb: maxMb });
       toast("扫描任务已开始，进度见右下角", "ok");
       window.dispatchEvent(new CustomEvent("kb:job", { detail: job }));
       m.close();
@@ -290,19 +339,26 @@ export function dialogRescan(g, force = false) {
   });
 }
 
-/* ------------------------------------------------------------------ 导入规则（gitignore 风格） */
-export function dialogIgnoreRules() {
-  const ta = h("textarea", { class: "textarea", spellcheck: false, style: { minHeight: 260, fontFamily: "var(--font-mono)", fontSize: 12, lineHeight: 1.6 } });
+/* ------------------------------------------------------------------ 导入规则（gitignore 风格，按分组继承） */
+/** 编辑某个分组自己的导入规则。gid：目标分组（省略 = 当前选中分组，再省略 = 根目录） */
+export function dialogIgnoreRules({ gid = null } = {}) {
+  const target = gid || state.selectedGroup || "default";
+  const ta = h("textarea", { class: "textarea", spellcheck: false, style: { minHeight: 240, fontFamily: "var(--font-mono)", fontSize: 12, lineHeight: 1.6 } });
   const count = h("div", { class: "hint" });
   const err = h("div", { class: "form-error" });
+  const status = h("div", { class: "hint", style: { marginTop: 6 } });
   const ok = h("button", { class: "btn btn--primary", onclick: submit }, icon("check"), "保存");
+  const useInherit = h("button", { class: "btn", onclick: async () => { ta.value = ""; updateCount(); await save([]); } }, "恢复继承");
+  const fillInherited = h("button", { class: "btn", title: "把当前实际生效的规则（含继承来的）填入编辑框，在它基础上修改", onclick: async () => { try { const r = await api.get(`/api/settings/ignore?group_id=${encodeURIComponent(target)}`); ta.value = (r.effective || []).join("\n"); updateCount(); toast("已填入当前生效的规则，可在此基础上修改", "ok"); } catch (e) { toast(errMsg(e), "err"); } } }, "复制当前生效的规则");
   const m = modal({
     title: "导入规则",
     wide: true,
     body: [
+      h("p", { class: "muted", style: { margin: "0 0 8px", fontSize: 12 } },
+        "作用分组：", h("b", { style: { color: "var(--ink)" } }, state.groups.find((g) => g.id === target)?.path || "根目录"), status),
       h("p", { class: "muted", style: { margin: "0 0 10px", fontSize: 12 } },
         "gitignore 语法：每行一条规则。", h("code", {}, "*.dll"), " 排除扩展名；", h("code", {}, "bin/"), " 只排除目录；",
-        h("code", {}, "/build"), " 锚定到根层级；", h("code", {}, "**/temp"), " 跨目录匹配；", h("code", {}, "!keep.log"), " 表示例外（重新包含）；",
+        h("code", {}, "/build"), " 锚定到扫描目录的根；", h("code", {}, "**/temp"), " 跨目录匹配；", h("code", {}, "!keep.log"), " 表示例外（重新包含）；",
         h("code", {}, "#"), " 开头是注释。"),
       ta, count, err,
       h("div", { class: "copyrow", style: { marginTop: 10 } },
@@ -310,35 +366,41 @@ export function dialogIgnoreRules() {
         h("span", { class: "muted mono", style: { fontSize: 11 } }, (state.stats?.limits?.exts || []).join(" "))),
     ],
     footer: [
-      h("button", { class: "btn", onclick: async () => { try { const r = await api.get("/api/settings/ignore"); ta.value = (r.default || []).join("\n"); updateCount(); } catch (e) { toast(errMsg(e), "err"); } } }, "恢复默认"),
+      h("button", { class: "btn", onclick: async () => { try { const r = await api.get(`/api/settings/ignore?group_id=${encodeURIComponent(target)}`); ta.value = (r.default || []).join("\n"); updateCount(); } catch (e) { toast(errMsg(e), "err"); } } }, "填入默认规则"),
+      fillInherited, useInherit,
       h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok],
   });
   const updateCount = () => {
     const lines = ta.value.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#"));
-    count.textContent = `${lines.length} 条规则生效`;
+    count.textContent = lines.length ? `${lines.length} 条规则生效` : "没有自己的规则 → 继承父分组";
   };
   ta.addEventListener("input", updateCount);
   async function load() {
     try {
-      const r = await api.get("/api/settings/ignore");
-      ta.value = (r.rules || []).join("\n");
+      const r = await api.get(`/api/settings/ignore?group_id=${encodeURIComponent(target)}`);
+      ta.value = (r.rules || []).join("\n");  // 只显示该分组自己的规则；继承来的不显示（否则会被固化）
+      if (r.inherited) status.append(h("span", {}, "（未单独设置，当前继承父分组 / 默认规则）"));
       if (r.source === "env") {
-        ta.disabled = true;
-        ok.disabled = true;
+        ta.disabled = true; ok.disabled = true; useInherit.disabled = true; fillInherited.disabled = true;
         err.textContent = "当前由环境变量 SCAN_IGNORE 控制规则，界面修改不生效；请修改容器环境变量后重启。";
       }
       updateCount();
     } catch (e) { err.textContent = errMsg(e); }
   }
+  async function save(rules) {
+    const res = await fetch(`/api/settings/ignore?group_id=${encodeURIComponent(target)}`, { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "kb" }, body: JSON.stringify({ rules }) });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(res.status, data?.detail || res.statusText);
+    return data;
+  }
   async function submit() {
     err.textContent = "";
     ok.disabled = true;
     try {
-      const res = await fetch("/api/settings/ignore", { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "kb" }, body: JSON.stringify({ rules: ta.value.split("\n") }) });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) throw new ApiError(res.status, data?.detail || res.statusText);
-      toast("导入规则已保存，之后的扫描 / 上传即生效", "ok");
+      await save(ta.value.split("\n"));
+      toast("导入规则已保存，该分组的扫描 / 上传即生效", "ok");
       m.close();
+      window.dispatchEvent(new CustomEvent("kb:refresh", { detail: { groups: true } }));
     } catch (e) { err.textContent = errMsg(e); ok.disabled = false; }
   }
   load();

@@ -52,23 +52,41 @@ class KnowledgeBase:
         self._write = threading.RLock()
         self._last_engine_save = 0.0
         self._render_cache: OrderedDict[tuple[str, str], dict] = OrderedDict()
-        self._ignore: IgnoreRules | None = None
-        self._ignore_sig: tuple | None = None
+        self._ignore_cache: dict[tuple, IgnoreRules] = {}  # (来源, 分组id, 规则签名) -> 编译结果
+        self._preview_limit: int | None = None  # scan_preview 临时覆盖的大小上限
 
-    # ---- 导入规则（gitignore 风格）----
-    def ignore(self) -> IgnoreRules:
-        """当前生效的规则：SCAN_IGNORE 环境变量优先，否则用界面保存的。"""
+    # ---- 导入规则（gitignore 风格，按分组继承）----
+    def ignore(self, group_id: str | None = None) -> IgnoreRules:
+        """分组实际生效的规则。SCAN_IGNORE 环境变量非空时全局覆盖（部署级），
+        否则取该分组自己的规则，没配置则沿分组树继承，都没有则用默认规则。"""
+        gid = group_id or DEFAULT_GROUP
         env = self.cfg.ignore_rules_env
         if env.strip():
-            sig = ("env", env)
-            if self._ignore is None or self._ignore_sig != sig:
-                self._ignore, self._ignore_sig = IgnoreRules(env), sig
-            return self._ignore
-        rules = self.store.ignore_rules()
-        sig = ("ui", tuple(rules))
-        if self._ignore is None or self._ignore_sig != sig:
-            self._ignore, self._ignore_sig = IgnoreRules(rules), sig
-        return self._ignore
+            rules, key = env, ("env",)
+        else:
+            rules, key = self.store.effective_ignore_rules(gid), ("ui", gid)
+        sig = (key, tuple(rules) if isinstance(rules, list) else rules)
+        cached = self._ignore_cache.get(sig)
+        if cached is None:
+            if len(self._ignore_cache) > 256:
+                self._ignore_cache.clear()
+            cached = self._ignore_cache[sig] = IgnoreRules(rules)
+        return cached
+
+    def scan_limit(self, group_id: str | None = None) -> int:
+        """分组生效的单文件大小上限（字节）：沿分组树继承 scan_max_mb，都没有则用全局配置。"""
+        seen: set[str] = set()
+        cur = group_id or DEFAULT_GROUP
+        while cur:
+            g = self.store.group(cur)
+            if not g or cur in seen:
+                break
+            seen.add(cur)
+            v = g.get("scan_max_mb")
+            if isinstance(v, (int, float)) and v > 0:
+                return int(v * MB)
+            cur = g.get("parent")
+        return int(self.cfg.scan_max_mb * MB)
 
     # ================================================================== 启动
     def start(self) -> None:
@@ -305,9 +323,9 @@ class KnowledgeBase:
             ext = Path(name).suffix.lower()
             if ext not in ALL_EXTS:
                 raise ValueError(f"不支持的文件类型: {ext or name}")
-            rule = self.ignore().match_name(Path(name).name)
+            rule = self.ignore(group["id"]).match_name(Path(name).name)
             if rule:
-                raise ValueError(f"{name} 命中导入规则「{rule}」，已跳过；可在「导入规则」中调整")
+                raise ValueError(f"{name} 命中分组「{group['name']}」的导入规则「{rule}」，已跳过；可在该分组的「导入规则」中调整")
             if len(data) > self.cfg.max_upload_mb * MB:
                 raise ValueError(f"{name} 超过上传上限 {self.cfg.max_upload_mb:g}MB")
             if not data:
@@ -401,13 +419,13 @@ class KnowledgeBase:
                 out.append({"path": (f"{rel.strip('/')}/{d.name}" if rel.strip("/") else d.name), "name": d.name})
         return out
 
-    def _collect(self, target: Path) -> tuple[list[tuple[Path, int]], list[str], int]:
-        """遍历目录，返回 (待入库文件, 因过大跳过的, 因规则跳过的数量)。"""
+    def _collect(self, target: Path, group_id: str | None = None, rules_key: tuple | None = None) -> tuple[list[tuple[Path, int]], list[str], int]:
+        """遍历目录，返回 (待入库文件, 因过大跳过的, 因规则跳过的数量)。规则与大小上限取自 group_id 对应的分组。"""
         files: list[tuple[Path, int]] = []
         large: list[str] = []
         skipped = 0
-        limit = self.cfg.scan_max_mb * MB
-        ign = self.ignore()
+        limit = self._preview_limit if self._preview_limit is not None else self.scan_limit(group_id)
+        ign = self._ignore_cache[rules_key] if rules_key else self.ignore(group_id)
         for root, dirs, names in os.walk(target):
             # 目录级规则：命中即剪枝（其下内容一律不扫，git 语义）
             dirs[:] = sorted(d for d in dirs if d not in self.cfg.skip_dirs and not d.startswith("."))
@@ -440,20 +458,47 @@ class KnowledgeBase:
                 files.append((p, size))
         return files, large, skipped
 
-    def scan_preview(self, rel: str) -> dict:
+    def scan_preview(self, rel: str, group_id: str | None = None, ignore_rules: list[str] | None = None,
+                     scan_max_mb: float | None = None) -> dict:
+        """扫描预览，按分组的规则与大小上限（新建分组时传父分组即可预览继承效果）。
+
+        ignore_rules / scan_max_mb 给出时临时覆盖（预览尚未保存的设置），不影响任何分组。
+        """
         target = self._resolve_project_dir(rel)
-        files, large, skipped = self._collect(target)
+        gid = group_id or DEFAULT_GROUP
+        rules_key = None
+        if ignore_rules is not None:
+            rules_key = ("preview", gid)
+            self._ignore_cache[rules_key] = IgnoreRules(ignore_rules)
+        if scan_max_mb is not None:
+            if not (0 < scan_max_mb <= 1024):
+                raise ValueError("单文件大小上限需在 0–1024MB 之间")
+            self._preview_limit = scan_max_mb * MB
+        try:
+            files, large, skipped = self._collect(target, gid, rules_key)
+        finally:
+            self._ignore_cache.pop(("preview", gid), None)
+            self._preview_limit = None
         size = sum(s for _, s in files)
         est = sum(est_chunks_from_bytes(s) for _, s in files)
+        rate = self.store.rate(self.engine.encoder_id)
         return {
             "path": rel.strip("/"), "name": target.name or str(target), "files": len(files), "bytes": size,
             "skipped_large": large[:50], "skipped_large_count": len(large), "skipped_rules": skipped,
-            "est_chunks": est, "est_seconds": round(est / self.store.rate(self.engine.encoder_id)) if self.store.rate(self.engine.encoder_id) else None,
-            "limit_mb": self.cfg.scan_max_mb,
+            "est_chunks": est, "est_seconds": round(est / rate) if rate else None,
+            "limit_mb": scan_max_mb if scan_max_mb is not None else self.scan_limit(gid) / MB,
         }
 
     def submit_scan(self, rel: str | None = None, group_id: str | None = None, name: str | None = None,
-                    parent_id: str | None = None, force: bool = False) -> Job:
+                    parent_id: str | None = None, force: bool = False, ignore_rules: list[str] | None = None,
+                    scan_max_mb: float | None = None) -> Job:
+        """提交扫描任务。ignore_rules / scan_max_mb 给出时写入目标分组（新建或重扫时都可设置）。"""
+        if ignore_rules is not None:
+            if len(ignore_rules) > 500 or any(len(r) > 500 for r in ignore_rules):
+                raise ValueError("规则不能超过 500 行，单条不能超过 500 字符")
+            IgnoreRules(ignore_rules)  # 非法规则在这里拒绝，而不是等任务跑起来才报错
+        if scan_max_mb is not None and not (0 < scan_max_mb <= 1024):
+            raise ValueError("单文件大小上限需在 0–1024MB 之间")
         if group_id:  # 重新扫描已有分组
             g = self.store.group(group_id)
             if not g:
@@ -467,12 +512,13 @@ class KnowledgeBase:
             rel = (rel or "").strip().strip("/")
             g = self.store.create_group((name or "").strip() or target.name or "项目", parent_id)
             group_id = g["id"]
+        self.store.set_scan_settings(group_id, ignore_rules, scan_max_mb)
         gid, r = group_id, rel
         return self.jobs.submit("scan", f"{'全量重建' if force else '扫描'} {r}", lambda j: self._scan(j, gid, r, force))
 
     def _scan(self, job: Job, group_id: str, rel: str, force: bool) -> dict:
         target = self._resolve_project_dir(rel)
-        files, large, skipped = self._collect(target)
+        files, large, skipped = self._collect(target, group_id)
         existing = {d["path"]: d for d in self.store.docs_in({group_id}) if d.get("kind") == "dir"}
         changed: list[tuple[Path, int, str, int]] = []
         unchanged = 0
@@ -494,9 +540,10 @@ class KnowledgeBase:
         for i in range(len(changed) - 1, -1, -1):
             suffix[i] = suffix[i + 1] + est[i]
         job.total, job.done, job.chunks_total = len(files), unchanged, suffix[0]
+        ign = self.ignore(group_id)
         job.info(f"📂 {rel}: 共 {len(files)} 个文件｜未变化 {unchanged}｜需处理 {len(changed)}｜规则跳过 {skipped}｜过大跳过 {len(large)}")
         if large:
-            job.info(f"⚠️ 超过 {self.cfg.scan_max_mb:g}MB 未入库: {', '.join(large[:5])}{' …' if len(large) > 5 else ''}")
+            job.info(f"⚠️ 超过分组大小上限 {self.scan_limit(group_id) / MB:g}MB 未入库: {', '.join(large[:5])}{' …' if len(large) > 5 else ''}")
         ok = failed = new = reused = 0
         for i, (p, size, sha, mtime) in enumerate(changed):
             job.check()
@@ -524,7 +571,6 @@ class KnowledgeBase:
                 job.info(f"❌ {relname}: {e}")
             job.progress(files=1)
         seen = {str(p) for p, _ in files}
-        ign = self.ignore()
         # 这次没有入库的历史文档分三类移除，日志分别报告（规则可能是在入库之后才加的）
         gone_docs: list[dict] = []  # 文件已不存在
         by_rule: list[dict] = []  # 命中导入规则

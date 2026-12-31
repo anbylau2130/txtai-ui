@@ -1,6 +1,6 @@
 /* 侧栏：知识库分组树 + 状态 */
 
-import { showMenu, dialogAbout, dialogGroupDelete, dialogGroupEdit, dialogGroupNew, dialogReindex, dialogRescan } from "./dialogs.js";
+import { showMenu, dialogAbout, dialogGroupDelete, dialogGroupEdit, dialogGroupNew, dialogIgnoreRules, dialogReindex, dialogRescan } from "./dialogs.js";
 import { icon } from "./icons.js";
 import { groupsTree, setState, state } from "./state.js";
 import { fmtSize, h, kids } from "./util.js";
@@ -101,6 +101,7 @@ export function groupMenu(x, y, g) {
   showMenu(x, y, [
     { label: "新建子分组", icon: "plus", onClick: () => dialogGroupNew(g.id) },
     { label: "重命名 / 移动", icon: "edit", onClick: () => dialogGroupEdit(g) },
+    { label: "导入规则" + (g.ignore_rules?.length ? "（已单独设置）" : g.id === "default" ? "（默认）" : "（继承父分组）"), icon: "filter", onClick: () => dialogIgnoreRules({ gid: g.id }) },
     g.source?.dir ? { label: "重新扫描目录", icon: "refresh", onClick: () => dialogRescan(g) } : null,
     g.source?.dir ? { label: "全量重建（忽略缓存）", icon: "layers", onClick: () => dialogRescan(g, true) } : null,
     "-",

@@ -28,7 +28,7 @@ class Store:
         self.lock = threading.RLock()
         self._last_save = 0.0
         self._dirty = False
-        self.data: dict[str, Any] = {"version": VERSION, "encoder": None, "groups": {}, "docs": {}, "rates": {}, "ignore_rules": list(DEFAULT_IGNORE_RULES.splitlines())}
+        self.data: dict[str, Any] = {"version": VERSION, "encoder": None, "groups": {}, "docs": {}, "rates": {}}
         self._refs: dict[str, set[str]] = {}  # 片段哈希 -> 引用它的文档 id
         self.load()
 
@@ -43,10 +43,13 @@ class Store:
                     self.path.rename(bad)
                     raise RuntimeError(f"kb.json 已损坏，原文件保存在 {bad}") from e
                 if isinstance(data, dict) and isinstance(data.get("docs"), dict) and isinstance(data.get("groups"), dict):
-                    self.data.update({k: data[k] for k in ("version", "encoder", "groups", "docs", "rates", "ignore_rules") if k in data})
-            if not isinstance(self.data.get("ignore_rules"), list):
-                self.data["ignore_rules"] = list(DEFAULT_IGNORE_RULES.splitlines())
-                self._dirty = True
+                    self.data.update({k: data[k] for k in ("version", "encoder", "groups", "docs", "rates") if k in data})
+                # 旧版把导入规则放在顶层 ignore_rules；现在规则按分组存放，用户改过的搬到根目录分组上
+                legacy = data.get("ignore_rules") if isinstance(data, dict) else None
+                if isinstance(legacy, list) and legacy != DEFAULT_IGNORE_RULES.splitlines():
+                    self.data["groups"].setdefault(DEFAULT_GROUP, {"id": DEFAULT_GROUP, "name": "根目录", "parent": None, "time": now()})
+                    self.data["groups"][DEFAULT_GROUP]["ignore_rules"] = list(legacy)
+                    self._dirty = True
             self._refs.clear()
             for doc_id, d in self.data["docs"].items():
                 for h in d.get("chunks", []):
@@ -285,13 +288,57 @@ class Store:
         r = self.data.get("rates", {}).get(encoder)
         return r["cps"] if r else None
 
-    # ------------------------------------------------------------------ 导入规则
-    def ignore_rules(self) -> list[str]:
-        with self.lock:
-            return list(self.data.get("ignore_rules") or [])
+    # ------------------------------------------------------------------ 导入规则（按分组）
+    def ignore_rules(self, gid: str | None = None) -> list[str]:
+        """分组自身配置的规则；未配置返回空列表（调用方用 effective_ignore_rules 取继承后的）。"""
+        g = self.group(gid or DEFAULT_GROUP)
+        rules = (g or {}).get("ignore_rules")
+        return list(rules) if isinstance(rules, list) else []
 
-    def set_ignore_rules(self, rules: list[str]) -> None:
+    def set_ignore_rules(self, rules: list[str], gid: str | None = None) -> None:
+        """设置分组自身的规则（空列表 = 清除，恢复继承父分组）。保存即落盘。"""
         with self.lock:
-            self.data["ignore_rules"] = list(rules)
+            g = self.data["groups"].get(gid or DEFAULT_GROUP)
+            if not g:
+                raise ValueError("分组不存在")
+            if rules:
+                g["ignore_rules"] = list(rules)
+            else:
+                g.pop("ignore_rules", None)
             self._touch()
             self.save(force=True)
+
+    def set_scan_settings(self, gid: str, ignore_rules: list[str] | None = None, scan_max_mb: float | None = None) -> None:
+        """一次性写入分组的扫描设置。参数为 None 表示该项不改；ignore_rules 传空列表 = 清除并恢复继承。"""
+        with self.lock:
+            g = self.data["groups"].get(gid)
+            if not g:
+                raise ValueError("分组不存在")
+            if ignore_rules is not None:
+                if ignore_rules:
+                    g["ignore_rules"] = list(ignore_rules)
+                else:
+                    g.pop("ignore_rules", None)
+            if scan_max_mb is not None:
+                if scan_max_mb > 0:
+                    g["scan_max_mb"] = float(scan_max_mb)
+                else:
+                    g.pop("scan_max_mb", None)
+            self._touch()
+            self.save(force=True)
+
+    def effective_ignore_rules(self, gid: str | None = None) -> list[str]:
+        """分组实际生效的规则：沿分组树向上找第一个自己配置了规则的分组；都没有则用默认规则。
+
+        环境变量 SCAN_IGNORE 非空时由 KnowledgeBase 层接管（部署级覆盖），这里不处理。
+        """
+        with self.lock:
+            seen: set[str] = set()
+            cur: str | None = gid or DEFAULT_GROUP
+            while cur and cur in self.data["groups"] and cur not in seen:
+                seen.add(cur)
+                rules = self.data["groups"][cur].get("ignore_rules")
+                if isinstance(rules, list) and rules:  # 空列表视为“未配置”，继续向上
+                    return list(rules)
+                cur = self.data["groups"][cur].get("parent")  # 根目录的 parent 是 None → 循环结束
+            return list(DEFAULT_IGNORE_RULES.splitlines())
