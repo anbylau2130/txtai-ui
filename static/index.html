@@ -6,14 +6,16 @@
   <meta name="color-scheme" content="light dark">
   <title>知识库</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/css/app.css?v=17">
-  <!-- 子模块统一版本号：更新代码时只需把下面的 v=17 改掉（服务端会据此自动计算 CSP 哈希） -->
-  <script type="importmap">{"imports":{"./api.js":"./api.js?v=17","./dialogs.js":"./dialogs.js?v=17","./icons.js":"./icons.js?v=17","./jobs.js":"./jobs.js?v=17","./library.js":"./library.js?v=17","./preview.js":"./preview.js?v=17","./search.js":"./search.js?v=17","./sidebar.js":"./sidebar.js?v=17","./state.js":"./state.js?v=17","./toast.js":"./toast.js?v=17","./util.js":"./util.js?v=17"}}</script>
+  <link rel="stylesheet" href="/static/css/app.css?v=19">
+  <!-- 子模块统一版本号：更新代码时只需把下面的 v=19 改掉（服务端会据此自动计算 CSP 哈希）。
+       键必须写绝对路径：importmap 的相对键按页面地址解析（./api.js → /api.js），匹配不到子模块发出的
+       ./api.js（它相对 /static/js/app.js 解析），写成相对键等于没加版本号 -->
+  <script type="importmap">{"imports":{"/static/js/api.js":"/static/js/api.js?v=19","/static/js/dialogs.js":"/static/js/dialogs.js?v=19","/static/js/icons.js":"/static/js/icons.js?v=19","/static/js/jobs.js":"/static/js/jobs.js?v=19","/static/js/library.js":"/static/js/library.js?v=19","/static/js/preview.js":"/static/js/preview.js?v=19","/static/js/search.js":"/static/js/search.js?v=19","/static/js/sidebar.js":"/static/js/sidebar.js?v=19","/static/js/state.js":"/static/js/state.js?v=19","/static/js/toast.js":"/static/js/toast.js?v=19","/static/js/util.js":"/static/js/util.js?v=19"}}</script>
 </head>
 <body>
   <div id="app"><div class="boot"><div class="boot__mark">知</div><p>正在加载…</p></div></div>
   <div id="modal-root"></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
-  <script type="module" src="/static/js/app.js?v=17"></script>
+  <script type="module" src="/static/js/app.js?v=19"></script>
 </body>
 </html>

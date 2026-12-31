@@ -62,7 +62,7 @@ NAS 访问 PyPI / PyTorch 源慢时，可在有网络的电脑上把依赖提前
 - **导入规则**：gitignore 语法的排除规则，**按分组设置、沿分组树继承**——代码项目只收 `.cs`、文档库收 `.md` 可以各管各的；也可在扫描目录时就地为新分组设置。命中规则的文件在上传和扫描时都会被跳过，重新扫描时已入库的命中文档会被移除。详见下方[导入规则](#导入规则gitignore-语法按分组继承)一节与 [docs/import-rules.md](docs/import-rules.md)
 - **上传 / 笔记**：txt / md / pdf / docx / 各类代码文件；**可以选整个文件夹、或把文件夹直接拖进来**，子目录会递归读取、目录结构保留在文档名里（如 `Services/PayService.cs`）；按目标分组的导入规则和大小上限过滤；大文件入库前提示预计耗时
 - **检索**：结果带文件路径、行号范围、所在方法/章节、相关度；代码高亮；一键打开文件并定位到命中行
-- **预览**：Markdown 有「阅读」视图（渲染后的页面 + 可点击目录，检索命中时自动滚到所在章节）和「源码」视图（行号 + 语法高亮，命中行高亮）；其他文件只有源码；大文件分页加载
+- **预览**：Markdown 有「阅读」视图（渲染后的页面 + 可点击目录，检索命中时自动滚到所在章节）和「源码」视图（行号 + 语法高亮，命中行高亮）；其他文件只有源码；大文件分页加载。正文里的链接：页内锚点直接滚到对应标题；指向知识库里其他文档的相对链接（如 `./config.md`、`../README.md`）在预览窗口里直接打开，标题栏的「返回」回到上一篇；外部网址仍在新标签页打开
 - **后台任务**：右下角实时进度、速度、剩余时间，可取消；入库期间可以继续检索
 
 ## 导入规则（gitignore 语法，按分组继承）
@@ -206,7 +206,7 @@ curl -u admin:密码 -X POST http://<NAS_IP>:7860/api/search \
 curl http://<NAS_IP>:7860/api/health
 ```
 
-主要接口：`/api/groups`、`/api/documents`、`/api/documents/{id}/file`、`/api/ingest/scan|upload|note`、`/api/jobs`、`/api/reindex`、`/api/stats`。
+主要接口：`/api/groups`、`/api/documents`、`/api/documents/lookup`（把 Markdown 里的相对链接解析成库里的文档）、`/api/documents/{id}/file`、`/api/ingest/scan|upload|note`、`/api/jobs`、`/api/reindex`、`/api/stats`。
 
 ## 环境变量
 

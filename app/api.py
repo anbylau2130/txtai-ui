@@ -226,6 +226,15 @@ async def documents(group_id: str | None = None, q: str | None = None, kind: str
     return kb.documents(group_id, q, kind, sort, desc, max(1, page), max(1, min(page_size, 500)))
 
 
+@router.get("/documents/lookup", dependencies=[Depends(guard)])  # 必须排在 /documents/{doc_id} 前面
+async def lookup_document(path: str, from_id: str | None = None, kb: KnowledgeBase = Depends(get_kb)):
+    """把 Markdown 里的相对链接解析成知识库里的文档（阅读视图里点链接、在抽屉里打开）。"""
+    d = kb.store.lookup_document(path, from_id)
+    if not d:
+        raise HTTPException(404, "知识库里没有这个文档")
+    return {"id": d["id"], "name": d["name"], "group_id": d.get("group"), "group_path": kb.store.group_path(d.get("group"))}
+
+
 @router.get("/documents/{doc_id}", dependencies=[Depends(guard)])
 async def document(doc_id: str, kb: KnowledgeBase = Depends(get_kb)):
     try:

@@ -13,6 +13,7 @@ const ICONS = {
   chevron: P("M9 18l6-6-6-6"),
   folder: P("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
   file: P("M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z") + P("M14 2v4a2 2 0 0 0 2 2h4"),
+  arrowLeft: P("M19 12H5M12 19l-7-7 7-7"),
   folderScan: P("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2M3 7v10a2 2 0 0 0 2 2h7M18 22a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 22l-1.5-1.5"),
   copy: P("M9 9h11v11H9zM5 15H4V4h11v1"),
   external: P("M14 3h7v7M10 14 21 3M21 14v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h6"),

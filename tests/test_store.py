@@ -46,6 +46,31 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.s.remove_doc("d2"), ["h2", "h3"])
         self.assertEqual(self.s.chunk_count, 0)
 
+    def test_lookup_document_resolves_markdown_links(self):
+        g_docs = self.s.create_group("文档")
+        g_other = self.s.create_group("其他")
+        docs = {
+            "a": ("docs/README.md", g_docs["id"]), "b": ("docs/guide/install.md", g_docs["id"]),
+            "c": ("docs/guide/config.md", g_docs["id"]), "d": ("docs/guide/README.md", g_docs["id"]),
+            "e": ("manual/config.md", g_other["id"]), "f": ("docs/guide/配置.md", g_docs["id"]),
+        }
+        for i, (name, group) in docs.items():
+            self.s.add_doc({"id": i, "name": name, "group": group, "chunks": []}, [])
+
+        def look(path, src="b"):
+            return (self.s.lookup_document(path, src) or {}).get("id")
+
+        self.assertEqual(look("config.md"), "c")  # 同目录
+        self.assertEqual(look("./config"), "c")  # 省略扩展名
+        self.assertEqual(look("../README.md"), "a")  # 上级目录
+        self.assertEqual(look("../guide/"), "d")  # 指向目录 → 该目录下的 README.md
+        self.assertEqual(look("/docs/README.md"), "a")  # 站点根相对路径
+        self.assertEqual(look("CONFIG.MD?v=2"), "c")  # 大小写不敏感、忽略查询串
+        self.assertEqual(look("%E9%85%8D%E7%BD%AE.md"), "f")  # 百分号转义的中文
+        self.assertEqual(look("config.md", src="e"), "e")  # 优先同分组
+        self.assertEqual(look("../../../README.md"), "d")  # 跑出扫描根 → 按文件名兜底，同目录优先
+        self.assertIsNone(look("nope.md"))
+
     def test_delete_group_moves_or_removes(self):
         g = self.s.create_group("临时")
         sub = self.s.create_group("子", parent=g["id"])

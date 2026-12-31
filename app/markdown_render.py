@@ -59,7 +59,7 @@ class _Sanitizer(HTMLParser):
         if tag not in ALLOWED_TAGS:
             return  # 不认识的标签：去掉标签本身，保留其中的文字
         parts = []
-        has_href = False
+        href_value = None
         for name, value in attrs:
             name = name.lower()
             value = value or ""
@@ -76,8 +76,11 @@ class _Sanitizer(HTMLParser):
             if name == "id" and not _ID_OK.match(value):
                 continue
             parts.append(f' {name}="{escape(value, quote=True)}"')
-            has_href |= tag == "a" and name == "href"
-        if has_href:
+            if tag == "a" and name == "href":
+                href_value = value
+        if href_value is not None and not href_value.startswith("#"):
+            # 外部网址、站内文件链接在新标签页打开（站内链接会被阅读视图拦下、在抽屉里打开）；
+            # 页内锚点只需在当前视图里滚动，不该开新标签页
             parts.append(' target="_blank" rel="noopener noreferrer"')
         self.out.append(f"<{tag}{''.join(parts)}>")
         if tag not in VOID:

@@ -3,10 +3,14 @@
 import { api, errMsg } from "./api.js";
 import { icon } from "./icons.js";
 import { state, setState } from "./state.js";
+import { toast } from "./toast.js";
 import { fmtSize, h, kids, markTerms, splitPath } from "./util.js";
 
 const PAGE = 1200;
-const renderedCache = new Map(); // docId → { html, toc, name }
+const renderedCache = new Map(); // docId → { html, toc, name, key }
+const navStack = []; // 阅读视图里点链接打开过的文档：[{ docId, name, scrollTop }]，「返回」用
+let renderSeq = 0; // 每次渲染结果一个序号；界面重复渲染时据此判断要不要重建 DOM
+let backButton = null;
 export const isMarkdown = (name) => /\.(md|markdown|mdx|rst)$/i.test(name || "");
 
 /** 文档重新入库后调用，清掉渲染缓存 */
@@ -16,26 +20,35 @@ export function invalidateRendered() {
 
 export function Drawer() {
   const backdrop = h("div", { class: "drawer-backdrop hidden", onclick: close });
+  backButton = h("button", { class: "btn btn--sm drawer__back", hidden: true, onclick: goBack }, icon("arrowLeft", 14), "返回");
   const title = h("div", { class: "drawer__title" });
   const tabs = h("div", { class: "drawer__tabs" });
   const body = h("div", { class: "drawer__body" });
   const foot = h("div", { class: "drawer__foot" });
-  const aside = h("aside", { class: "drawer", id: "drawer" }, h("div", { class: "drawer__head" }, title, h("button", { class: "icon-btn", "aria-label": "关闭预览", onclick: close }, icon("x", 18))), tabs, body, foot);
+  body.addEventListener("click", followLink); // 阅读视图里的链接：锚点滚动、站内文档在抽屉里打开
+  const aside = h("aside", { class: "drawer", id: "drawer" }, h("div", { class: "drawer__head" }, backButton, title, h("button", { class: "icon-btn", "aria-label": "关闭预览", onclick: close }, icon("x", 18))), tabs, body, foot);
   return { el: h("div", {}, backdrop, aside), render }; // 遮罩放在抽屉外面：抽屉自身有 transform，会把内部 fixed 元素一起带走
 }
 
 export function close() {
+  navStack.length = 0; // 关掉抽屉就清掉「返回」历史
   setState({ preview: { ...state.preview, open: false, docId: null } });
 }
 
-export async function openPreview(docId, { lines = null, line = null, name = "", tab = null } = {}) {
+export async function openPreview(docId, { lines = null, line = null, name = "", tab = null, anchor = "", restoreScroll = null, fromHistory = false } = {}) {
+  const cur = state.preview;
+  // 抽屉里正看着另一篇时把它记进历史，「返回」可以回到它（和离开时的滚动位置）
+  if (!fromHistory && cur.open && cur.docId && cur.docId !== docId) {
+    navStack.push({ docId: cur.docId, name: cur.doc?.name || renderedCache.get(cur.docId)?.name || "", scrollTop: document.querySelector("#drawer .drawer__body")?.scrollTop || 0 });
+    if (navStack.length > 50) navStack.shift();
+  }
   const target = lines ? lines[0] : line || 1;
   const known = name || renderedCache.get(docId)?.name || state.docs.items.find((d) => d.id === docId)?.name || "";
   const rendered = renderedCache.get(docId) || null;
   setState({
     preview: {
       open: true, docId, doc: null, data: null, loading: true, error: null,
-      hlLines: lines ? range(lines[0], lines[1]) : [], target, scrollTarget: target,
+      hlLines: lines ? range(lines[0], lines[1]) : [], target, scrollTarget: target, anchor, restoreScroll,
       tab: tab || (isMarkdown(known) ? "read" : "code"),
       rendered, renderedLoading: false, renderedError: null,
     },
@@ -75,6 +88,7 @@ async function loadRendered(docId) {
   try {
     const res = await api.get(`/api/documents/${encodeURIComponent(docId)}/rendered`);
     if (state.preview.docId !== docId) return;
+    res.key = ++renderSeq;
     renderedCache.set(docId, res);
     setState({ preview: { ...state.preview, rendered: res, renderedLoading: false } });  // renderRead 会在插入 DOM 后安排 afterRender
   } catch (e) {
@@ -107,13 +121,21 @@ function scrollToLine(n) {
   el.scrollIntoView({ block: "center" });
 }
 
-/** 渲染视图渲染完/切换后：滚到目标位置（命中行所在的章节），并标出检索词 */
+/** 渲染视图渲染完/切换后：滚到目标位置（链接锚点 / 命中行所在的章节），并标出检索词 */
 function afterRender() {
   const p = state.preview;
   if (!p.open || p.tab !== "read" || !p.rendered) return;
   const article = document.querySelector("#drawer .md-view");
   if (!article) return;
   for (const t of article.querySelectorAll("table")) if (!t.parentElement.classList.contains("table-wrap")) t.replaceWith(h("div", { class: "table-wrap" }, t.cloneNode(true)));
+  // 从别的文档的链接过来：先滚到链接里的锚点
+  const anchorEl = p.anchor ? findHeading(article, p.rendered.toc, p.anchor) : null;
+  if (anchorEl) {
+    anchorEl.classList.add("anchor-target");
+    anchorEl.scrollIntoView({ block: "start" });
+    setState({ preview: { ...state.preview, anchor: "", restoreScroll: null } });  // 只在这次定位，之后切换标签页不要再跳
+    return;
+  }
   const target = p.scrollTarget;
   const section = target > 1 ? [...p.rendered.toc].reverse().find((t) => t.line && t.line <= target) : null;
   const heading = section ? headingEl(article, p.rendered.toc, section) : null;
@@ -140,7 +162,7 @@ function afterRender() {
     return;
   }
   const drawerBody = document.querySelector("#drawer .drawer__body");
-  if (drawerBody) drawerBody.scrollTop = 0;
+  if (drawerBody) drawerBody.scrollTop = p.restoreScroll ?? 0;  // 「返回」时回到离开时的位置
 }
 
 function byId(root, id) {
@@ -157,6 +179,53 @@ function headingEl(article, toc, entry) {
   return idx >= 0 && heads && idx < heads.length ? heads[idx] : null;
 }
 
+/** 链接里的锚点 → 文章里的标题：先按 id 精确找；找不到再和目录项的 id / 文本做归一化比较（各平台的 slug 规则不一样） */
+function findHeading(article, toc, frag) {
+  if (!article || !frag) return null;
+  let id = frag;
+  try { id = decodeURIComponent(frag); } catch (e) { /* 不是合法的百分号编码，按原样找 */ }
+  const norm = (s) => String(s || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const entries = toc || [];
+  const entry = entries.find((t) => t.id === id) || entries.find((t) => norm(t.id) === norm(id)) || entries.find((t) => norm(t.text) === norm(id));
+  return entry ? headingEl(article, entries, entry) : byId(article, id);
+}
+
+function jumpToAnchor(frag) {
+  const article = document.querySelector("#drawer .md-view");
+  const el = findHeading(article, state.preview.rendered?.toc, frag);
+  if (!el) { toast("这篇文档里没有这个锚点", "err"); return; }
+  article.querySelectorAll(".anchor-target").forEach((x) => x.classList.remove("anchor-target"));
+  el.classList.add("anchor-target");
+  el.scrollIntoView({ block: "start" });
+}
+
+/** 「返回」：回到上一篇文档（恢复离开时的滚动位置） */
+function goBack() {
+  const prev = navStack.pop();
+  if (!prev) return;
+  openPreview(prev.docId, { name: prev.name, restoreScroll: prev.scrollTop, fromHistory: true });
+}
+
+/** 阅读视图里的链接：页内锚点 → 滚到标题；指向知识库里其他文档的站内路径 → 在抽屉里打开（可「返回」）；外部网址交给浏览器 */
+async function followLink(e) {
+  const a = e.target.closest?.("a[href]");
+  const p = state.preview;
+  if (!a || !a.closest(".md-view") || p.tab !== "read" || e.defaultPrevented) return;
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;  // 想在新标签页打开的（中键 / Ctrl+点击）照常
+  const href = a.getAttribute("href") || "";
+  if (href.startsWith("#")) { e.preventDefault(); jumpToAnchor(href.slice(1)); return; }
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return;  // 外部网址：保持新标签页打开
+  e.preventDefault();  // 站内路径：应用并不提供这些地址，交给浏览器只会得到 404
+  const cut = href.indexOf("#");
+  const path = cut >= 0 ? href.slice(0, cut) : href;
+  try {
+    const hit = await api.get(`/api/documents/lookup?${new URLSearchParams({ path, from_id: p.docId })}`);
+    openPreview(hit.id, { name: hit.name, anchor: cut >= 0 ? href.slice(cut + 1) : "" });
+  } catch (err) {
+    toast(err.status === 404 ? `知识库里没有「${path}」对应的文档` : errMsg(err), "err");
+  }
+}
+
 /* ------------------------------------------------------------------ 渲染 */
 function render() {
   const p = state.preview;
@@ -164,6 +233,11 @@ function render() {
   if (!el) return;
   el.classList.toggle("open", p.open);
   document.querySelector(".drawer-backdrop")?.classList.toggle("hidden", !p.open);
+  if (backButton) {
+    const prev = navStack[navStack.length - 1];
+    backButton.hidden = !prev;
+    backButton.title = prev ? `返回上一篇：${prev.name || prev.docId}` : "";
+  }
   if (!p.open) return;
   const d = p.data;
   const doc = p.doc;
@@ -221,11 +295,15 @@ function renderRead(p, body, footEl) {
     body.replaceChildren(h("div", { class: "empty" }, h("div", { class: "skel" }), h("div", { class: "skel" }), h("div", { class: "skel" }), h("p", { class: "muted", style: { fontSize: 12 } }, "正在渲染 Markdown…（大文档首次需要几秒，之后会缓存）")));
   } else if (p.rendered) {
     const toc = p.rendered.toc || [];
-    const outline = toc.length ? h("nav", { class: "md-outline" }, h("div", { class: "md-outline__title" }, "目录"),
-      ...toc.map((t) => h("a", { "data-level": Math.min(t.level, 6), href: "#", onclick: (e) => { e.preventDefault(); const el2 = headingEl(document.querySelector("#drawer .md-view"), toc, t); if (el2) { el2.classList.add("anchor-target"); el2.scrollIntoView({ block: "start" }); } } },
-        h("span", { class: "t" }, t.text), t.line ? h("span", { class: "ln" }, `L${t.line}`) : null))) : null;
-    body.replaceChildren(h("div", { class: "md-wrap" + (toc.length ? "" : " no-outline") }, outline, h("article", { class: "md-view", html: p.rendered.html })));
-    requestAnimationFrame(afterRender);
+    const wrap = body.firstElementChild;
+    // 同一篇、同一份渲染结果已经显示着：不重建 DOM（重建会把滚动位置重置掉），只刷新下面的脚注
+    if (!(wrap && wrap.classList.contains("md-wrap") && wrap.dataset.doc === p.docId && wrap.dataset.key === String(p.rendered.key))) {
+      const outline = toc.length ? h("nav", { class: "md-outline" }, h("div", { class: "md-outline__title" }, "目录"),
+        ...toc.map((t) => h("a", { "data-level": Math.min(t.level, 6), href: "#", onclick: (e) => { e.preventDefault(); const el2 = headingEl(document.querySelector("#drawer .md-view"), toc, t); if (el2) { el2.classList.add("anchor-target"); el2.scrollIntoView({ block: "start" }); } } },
+          h("span", { class: "t" }, t.text), t.line ? h("span", { class: "ln" }, `L${t.line}`) : null))) : null;
+      body.replaceChildren(h("div", { class: "md-wrap" + (toc.length ? "" : " no-outline"), dataset: { doc: p.docId, key: p.rendered.key } }, outline, h("article", { class: "md-view", html: p.rendered.html })));
+      requestAnimationFrame(afterRender);
+    }
   } else {
     body.replaceChildren();
   }

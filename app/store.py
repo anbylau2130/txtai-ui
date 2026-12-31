@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from .gitignore import DEFAULT_IGNORE_RULES
 from .util import now, uid
@@ -234,6 +236,59 @@ class Store:
             if not groups:
                 return list(self.data["docs"].values())
             return [d for d in self.data["docs"].values() if d.get("group") in groups]
+
+    def lookup_document(self, path: str, from_id: str | None = None) -> dict | None:
+        """把 Markdown 里的相对链接解析成知识库里的文档；找不到返回 None。
+
+        链接相对源文档所在目录（文档名保留了目录结构），可能带 ./ ../、省略扩展名、指向目录、
+        带 ?查询串 或 %XX 转义；以 / 开头的按站点根处理（不拼源文档的目录）。
+        匹配优先级：完全同名（同分组优先）> 路径后缀相同 > 文件名相同（同分组、同目录优先）。
+        """
+        with self.lock:
+            docs = list(self.data["docs"].values())
+            src = self.data["docs"].get(from_id) if from_id else None
+        src_name = str((src or {}).get("name", "")).replace("\\", "/")
+        raw = unquote((path or "").strip()).replace("\\", "/").split("?", 1)[0].split("#", 1)[0].strip()
+        from_root = raw.startswith("/")
+        raw = raw.lstrip("/")
+        if not raw:
+            return None
+        base = posixpath.dirname(src_name)
+        rel = posixpath.normpath(raw) if from_root or not base else posixpath.normpath(posixpath.join(base, raw))
+        escaped = rel.startswith("../")  # 链接跑出了扫描根：只能按文件名兜底
+        stem = posixpath.basename(raw) if escaped else rel
+        names = [stem]
+        if not escaped and not posixpath.splitext(stem)[1]:  # 省略扩展名 / 指向目录
+            names += [stem + ext for ext in (".md", ".markdown")] + [f"{stem}/README.md", f"{stem}/index.md"]
+        lower = [n.lower() for n in names if n]
+        if not lower:
+            return None
+        same_group = (src or {}).get("group")
+        same_dir = posixpath.dirname(src_name.lower()) if escaped else posixpath.dirname(lower[0])
+        base_name = posixpath.basename(lower[0]) if not escaped else stem.lower()
+
+        def rank(d: dict) -> int:
+            n = str(d.get("name", "")).replace("\\", "/").lower()
+            g = d.get("group")
+            for want in lower:
+                if n == want:
+                    return 0 if g == same_group else 1
+            if not escaped:
+                for want in lower:
+                    if n.endswith("/" + want):
+                        return 2
+            if posixpath.basename(n) == base_name:
+                if g != same_group:
+                    return 5
+                return 3 if posixpath.dirname(n) == same_dir else 4
+            return 9
+
+        best, best_rank = None, 9
+        for d in docs:
+            r = rank(d)
+            if r < best_rank:
+                best, best_rank = d, r
+        return best
 
     def has_chunk(self, h: str) -> bool:
         return h in self._refs

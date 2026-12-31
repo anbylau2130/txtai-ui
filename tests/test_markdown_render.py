@@ -47,6 +47,14 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(_slugify("Café", "-"), "caf")  # 白名单外的字符去掉，保证 id 能通过净化
         self.assertEqual(_slugify("★★★", "-"), "section")
 
+    def test_links_external_open_new_tab_but_in_page_anchor_does_not(self):
+        # 外部网址、站内文件链接保留 target=_blank（前端没拦到时也不至于把当前页面导航走）；
+        # 页内锚点在阅读视图里滚动即可，不该开新标签页
+        html = sanitize('<p><a href="https://example.com/a">外</a> <a href="#概述">锚</a> <a href="./other.md">文</a></p>')
+        self.assertIn('href="https://example.com/a" target="_blank" rel="noopener noreferrer"', html)
+        self.assertIn('<a href="#概述">锚</a>', html)
+        self.assertIn('href="./other.md" target="_blank"', html)
+
     def test_tasklist(self):
         r = render("- [x] 完成\n- [ ] 未完成\n")
         self.assertIn('type="checkbox"', r["html"])
