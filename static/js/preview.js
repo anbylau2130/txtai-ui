@@ -116,7 +116,7 @@ function afterRender() {
   for (const t of article.querySelectorAll("table")) if (!t.parentElement.classList.contains("table-wrap")) t.replaceWith(h("div", { class: "table-wrap" }, t.cloneNode(true)));
   const target = p.scrollTarget;
   const section = target > 1 ? [...p.rendered.toc].reverse().find((t) => t.line && t.line <= target) : null;
-  const heading = section ? byId(article, section.id) : null;
+  const heading = section ? headingEl(article, p.rendered.toc, section) : null;
   // 检索词标黄：有命中章节时只标该章节内的，避免整篇都是黄块
   const query = state.view === "search" ? state.search.query : "";
   if (query) {
@@ -146,6 +146,15 @@ function afterRender() {
 function byId(root, id) {
   if (!root || id == null) return null;
   return root.querySelector(`[id="${String(id).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]`);
+}
+
+/** 目录项对应的标题元素。优先按 id 找；万一 id 对不上（比如被净化器剥掉），按它在目录里的序号到文章标题里兜底 */
+function headingEl(article, toc, entry) {
+  const hit = byId(article, entry?.id);
+  if (hit) return hit;
+  const idx = (toc || []).indexOf(entry);
+  const heads = article?.querySelectorAll("h1,h2,h3,h4,h5,h6");
+  return idx >= 0 && heads && idx < heads.length ? heads[idx] : null;
 }
 
 /* ------------------------------------------------------------------ 渲染 */
@@ -213,7 +222,7 @@ function renderRead(p, body, footEl) {
   } else if (p.rendered) {
     const toc = p.rendered.toc || [];
     const outline = toc.length ? h("nav", { class: "md-outline" }, h("div", { class: "md-outline__title" }, "目录"),
-      ...toc.map((t) => h("a", { "data-level": Math.min(t.level, 6), href: "#", onclick: (e) => { e.preventDefault(); const el2 = byId(document.querySelector("#drawer .md-view"), t.id); if (el2) { el2.classList.add("anchor-target"); el2.scrollIntoView({ block: "start" }); } } },
+      ...toc.map((t) => h("a", { "data-level": Math.min(t.level, 6), href: "#", onclick: (e) => { e.preventDefault(); const el2 = headingEl(document.querySelector("#drawer .md-view"), toc, t); if (el2) { el2.classList.add("anchor-target"); el2.scrollIntoView({ block: "start" }); } } },
         h("span", { class: "t" }, t.text), t.line ? h("span", { class: "ln" }, `L${t.line}`) : null))) : null;
     body.replaceChildren(h("div", { class: "md-wrap" + (toc.length ? "" : " no-outline") }, outline, h("article", { class: "md-view", html: p.rendered.html })));
     requestAnimationFrame(afterRender);

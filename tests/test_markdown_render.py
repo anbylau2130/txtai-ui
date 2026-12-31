@@ -2,7 +2,7 @@
 
 import unittest
 
-from app.markdown_render import render, sanitize
+from app.markdown_render import _slugify, render, sanitize
 
 
 class RenderTest(unittest.TestCase):
@@ -30,6 +30,22 @@ class RenderTest(unittest.TestCase):
         r = render("## 配置\n\na\n\n## 配置\n\nb\n\n### 配置\n")
         self.assertEqual([t["id"] for t in r["toc"]], ["配置", "配置_1", "配置_2"])
         self.assertEqual([t["line"] for t in r["toc"]], [1, 5, 9])
+
+    def test_heading_ids_survive_sanitize_for_non_ascii_alphanumerics(self):
+        # 全角数字、带圈数字、罗马数字、带音标字母、假名：以前 slug 允许它们、净化器却把 id 剥掉，
+        # 渲染后的标题没有 id，目录点击就找不到标题
+        text = "# 第１章 概述\n\n## ①项目背景\n\n## Ⅱ. 系统设计\n\n## Café 与 naïve\n\n## サービス概要\n"
+        r = render(text)
+        self.assertEqual(len(r["toc"]), 5)
+        for t in r["toc"]:
+            self.assertIn(f'id="{t["id"]}"', r["html"], t["text"])
+
+    def test_slugify_normalizes_fullwidth_circled_and_roman(self):
+        self.assertEqual(_slugify("第１章 概述", "-"), "第1章-概述")
+        self.assertEqual(_slugify("①项目背景", "-"), "1项目背景")
+        self.assertEqual(_slugify("Ⅱ. 系统设计", "-"), "ii-系统设计")
+        self.assertEqual(_slugify("Café", "-"), "caf")  # 白名单外的字符去掉，保证 id 能通过净化
+        self.assertEqual(_slugify("★★★", "-"), "section")
 
     def test_tasklist(self):
         r = render("- [x] 完成\n- [ ] 未完成\n")

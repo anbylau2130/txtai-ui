@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from html import escape
 from html.parser import HTMLParser
 from typing import Any
@@ -72,7 +73,7 @@ class _Sanitizer(HTMLParser):
                 continue
             if tag == "input" and name == "type" and value.lower() != "checkbox":
                 continue
-            if name in ("id",) and not re.match(r"^[A-Za-z0-9_\-\u4e00-\u9fff.:]+$", value):
+            if name == "id" and not _ID_OK.match(value):
                 continue
             parts.append(f' {name}="{escape(value, quote=True)}"')
             has_href |= tag == "a" and name == "href"
@@ -117,11 +118,23 @@ def sanitize(html: str) -> str:
     return p.result()
 
 
+# id 的字符白名单。净化器按它决定是否保留 id 属性；_slugify 生成的标题 id 只用其中一部分
+# （字母数字、汉字、下划线、连字符）。两边必须一致，否则标题上的 id 会被净化器剥掉，
+# 渲染视图里点目录就找不到标题
+_ID_OK = re.compile(r"^[A-Za-z0-9_\-\u4e00-\u9fff.:]+$")
+_ID_STRIP = re.compile(r"[^A-Za-z0-9_\-\u4e00-\u9fff\s]")
+
+
 def _slugify(value: str, separator: str) -> str:
-    """保留中文等 Unicode 字符的标题 id（默认 slugify 会把非 ASCII 全部去掉）。"""
+    """保留中文等 Unicode 字符的标题 id（默认 slugify 会把非 ASCII 全部去掉）。
+
+    先做 NFKC 归一化（全角数字/字母、①②、Ⅰ Ⅱ 等转成 ASCII），再滤掉 id 白名单之外的字符，
+    保证生成的 id 能原样通过 sanitize()。
+    """
     value = re.sub(r"<[^>]+>", "", value).strip().lower()
-    value = re.sub(r"[^\w\s-]", "", value, flags=re.UNICODE)
-    return re.sub(r"[\s]+", separator, value) or "section"
+    value = unicodedata.normalize("NFKC", value)
+    value = _ID_STRIP.sub("", value)
+    return re.sub(r"\s+", separator, value) or "section"
 
 
 def _norm_title(t: str) -> str:
