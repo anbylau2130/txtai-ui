@@ -80,7 +80,7 @@ kb.json  groups[gid].ignore_rules / scan_max_mb          SCAN_IGNORE 环境变�
   - 目录规则命中 → `os.walk` 剪枝（计入 `skipped`）；
   - 文件相对路径命中 → 跳过（计入 `skipped`）；
   - 跳过数进入扫描预览的「规则跳过」统计。
-- `submit_upload(files, group_id)`（上传）：按**目标分组**的规则，文件名命中（`match_name`）直接拒绝，错误信息带上分组名和导致忽略的规则原文。目录规则对上传无意义，不参与。被 `!` 例外重新包含的文件不会被拒绝。
+- `submit_upload(files, group_id, paths)`（上传）：按**目标分组**的规则，且用文件在所选文件夹内的**相对路径**匹配（选文件夹上传时目录规则如 `node_modules/` 同样生效）。命中的文件**只跳过它自己**，其余照常入库，任务日志写「N 个文件被分组导入规则 / 跳过规则过滤」；全部命中则整批拒绝（400）并说明原因。大小上限同样取分组的。目录规则对单文件上传无意义，不参与。被 `!` 例外重新包含的文件不会被跳过。
 - `submit_scan(..., ignore_rules=None, scan_max_mb=None)`：提交扫描；这两个参数给出时写入目标分组（新建或重扫均可），非法规则在这里就抛 `ValueError`（接口 → 400），不会等任务跑起来才报错。
 - `scan_preview(rel, group_id, ignore_rules, scan_max_mb)`：按分组预览；也可传**临时**规则/上限预览尚未保存的设置——只影响本次 `_collect`，不写任何分组。
 - `_scan()`（重扫收尾）：按目标分组的规则，把这次没有入库的历史文档分三类移除（都走 `remove_docs` → `engine.remove` → 删文件路径），任务日志分别报告：
@@ -99,6 +99,7 @@ kb.json  groups[gid].ignore_rules / scan_max_mb          SCAN_IGNORE 环境变�
   - `rules` 是该分组**自己**的规则，`effective` 是实际生效的（继承后的），`inherited` = 自己没配置
 - `PUT /api/settings/ignore?group_id=` body `{ rules: [...] }` → 校验（≤500 行、单行 ≤500 字符、**每条规则都能编译**——非法字符类如 `[z-a]` 返回 400 并指出是哪条）后保存；`rules: []` = 清除、恢复继承
 - `POST /api/ingest/scan` 新增可选 `ignore_rules` / `scan_max_mb`，随扫描写入目标分组
+- `POST /api/ingest/upload` 新增可选 `paths`（与 `files` 一一对应的表单项）：选文件夹上传时是文件在文件夹内的相对路径，用来保留目录结构并按分组规则匹配；单文件上传可不传
 - `GET /api/projects/preview` 新增 `group_id` / `ignore_rules` / `scan_max_mb`，支持按分组或按临时规则预览
 - 均带 `guard` 鉴权。
 

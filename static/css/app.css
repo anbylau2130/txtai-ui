@@ -390,7 +390,7 @@ td.code .anchor-target { animation: flash 1.6s ease; }
   border: 1.5px dashed var(--line-strong); border-radius: var(--radius-lg); padding: 26px 16px; text-align: center; color: var(--ink-3); cursor: pointer; transition: border-color .15s, background .15s; margin-bottom: 12px;
 }
 .dropzone:hover, .dropzone.over { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
-.dropzone input { display: none; }
+.dropzone input, .modal input[type=file] { display: none; }
 .filelist { display: grid; gap: 6px; max-height: 220px; overflow: auto; margin-bottom: 10px; }
 .filelist .f { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; font: 12px/1.4 var(--font-mono); padding: 6px 10px; background: var(--bg-sink); border-radius: var(--radius); }
 .filelist .f .sz { color: var(--ink-3); }

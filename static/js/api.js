@@ -34,9 +34,13 @@ export const api = {
   post: (p, b = {}) => req("POST", p, b),
   patch: (p, b) => req("PATCH", p, b),
   del: (p, b) => req("DELETE", p, b),
-  upload(files, groupId) {
+  /** items: [{ file, path }]，path 是文件在所选文件夹内的相对路径（单文件上传就是文件名） */
+  upload(items, groupId) {
     const fd = new FormData();
-    for (const f of files) fd.append("files", f, f.name);
+    for (const it of items) {
+      fd.append("files", it.file, it.file.name);
+      fd.append("paths", it.path || it.file.name);
+    }
     if (groupId) fd.append("group_id", groupId);
     return req("POST", "/api/ingest/upload", fd);
   },

@@ -187,13 +187,16 @@ async def ingest_scan(body: ScanIn, kb: KnowledgeBase = Depends(get_kb)):
 
 
 @router.post("/ingest/upload", dependencies=[Depends(guard)], status_code=202)
-async def ingest_upload(files: list[UploadFile] = File(...), group_id: str | None = Form(None), kb: KnowledgeBase = Depends(get_kb)):
+async def ingest_upload(files: list[UploadFile] = File(...), group_id: str | None = Form(None),
+                        paths: list[str] | None = Form(None), kb: KnowledgeBase = Depends(get_kb)):
+    """paths 与 files 一一对应：选择整个文件夹上传时是文件在文件夹内的相对路径（保留目录结构、
+    按分组导入规则匹配）；单个文件上传可以不传。"""
     payload = []
     for f in files:
         data = await f.read()
         payload.append((f.filename or "unnamed", data))
     try:
-        return _job(await asyncio.to_thread(kb.submit_upload, payload, group_id))
+        return _job(await asyncio.to_thread(kb.submit_upload, payload, group_id, paths))
     except Exception as e:
         raise _err(e)
 

@@ -10,6 +10,7 @@ import fnmatch
 import hashlib
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -316,30 +317,60 @@ class KnowledgeBase:
             self.store.set_rate(self.engine.encoder_id, job.chunks_done / job.elapsed)
 
     # ---- 上传 ----
-    def submit_upload(self, files: list[tuple[str, bytes]], group_id: str | None) -> Job:
+    def submit_upload(self, files: list[tuple[str, bytes]], group_id: str | None,
+                      paths: list[str | None] | None = None) -> Job:
+        """提交上传任务。paths 与 files 一一对应，是文件在所选文件夹内的相对路径
+        （如 "Services/PayService.cs"），用来保留目录结构并按分组规则匹配；没有则用文件名。"""
         group = self.store.group(group_id) or self.store.group(DEFAULT_GROUP)
-        saved: list[tuple[str, Path, int]] = []
-        for name, data in files:
-            ext = Path(name).suffix.lower()
+        ign = self.ignore(group["id"])
+        limit = self.scan_limit(group_id) if group_id else self.cfg.max_upload_mb * MB
+        saved: list[tuple[str, Path, int]] = []  # (相对路径, 落盘位置, 大小)
+        skipped: list[str] = []
+        seen: set[str] = set()
+        for i, (name, data) in enumerate(files):
+            raw = (paths[i] if paths and i < len(paths) else None) or name
+            rel = self._upload_rel(raw)
+            ext = Path(rel).suffix.lower()
             if ext not in ALL_EXTS:
                 raise ValueError(f"不支持的文件类型: {ext or name}")
-            rule = self.ignore(group["id"]).match_name(Path(name).name)
-            if rule:
-                raise ValueError(f"{name} 命中分组「{group['name']}」的导入规则「{rule}」，已跳过；可在该分组的「导入规则」中调整")
-            if len(data) > self.cfg.max_upload_mb * MB:
-                raise ValueError(f"{name} 超过上传上限 {self.cfg.max_upload_mb:g}MB")
+            if rel in seen:
+                continue
+            seen.add(rel)
+            if any(fnmatch.fnmatch(Path(rel).name, g) for g in self.cfg.skip_globs):
+                skipped.append(rel)
+                continue
+            if ign.ignored(rel):  # 按目标分组的规则（含目录规则）匹配，与目录扫描一致
+                skipped.append(rel)
+                continue
+            if len(data) > limit:
+                raise ValueError(f"{rel} 超过大小上限 {limit / MB:g}MB")
             if not data:
-                raise ValueError(f"{name} 是空文件")
+                skipped.append(rel)
+                continue
             doc_id = uid(12)
-            path = self.cfg.uploads_dir / f"{doc_id}_{safe_filename(name)}"
+            path = self.cfg.uploads_dir / f"{doc_id}_{safe_filename(Path(rel).name)}"
             path.write_bytes(data)
-            saved.append((Path(name).name, path, len(data)))
+            saved.append((rel, path, len(data)))
+        if not saved:
+            detail = f"，{len(skipped)} 个被导入规则 / 跳过规则过滤" if skipped else ""
+            raise ValueError(f"没有可入库的文件{detail}" + ("。可在该分组的「导入规则」中调整" if skipped else ""))
         est = sum(est_chunks_from_bytes(s) for _, _, s in saved)
         gid = group["id"]
-        return self.jobs.submit("upload", f"入库 {len(saved)} 个文件", lambda j: self._ingest_uploads(j, gid, saved, est))
+        n_skip = len(skipped)
+        return self.jobs.submit("upload", f"入库 {len(saved)} 个文件", lambda j: self._ingest_uploads(j, gid, saved, est, n_skip))
 
-    def _ingest_uploads(self, job: Job, group_id: str, saved: list[tuple[str, Path, int]], est: int) -> dict:
+    @staticmethod
+    def _upload_rel(raw: str) -> str:
+        """把浏览器传来的路径整理成干净的 POSIX 相对路径：去盘符、去 ..、统一分隔符。"""
+        s = (raw or "").replace("\\", "/")
+        s = re.sub(r"^[A-Za-z]:/", "", s)
+        parts = [p for p in s.split("/") if p and p not in (".", "..")]
+        return "/".join(parts) or "unnamed"
+
+    def _ingest_uploads(self, job: Job, group_id: str, saved: list[tuple[str, Path, int]], est: int, skipped: int = 0) -> dict:
         job.total, job.chunks_total = len(saved), est
+        if skipped:
+            job.info(f"ℹ️ {skipped} 个文件被分组导入规则 / 跳过规则过滤，未入库")
         existing = {d["name"]: d for d in self.store.docs_in({group_id}) if d.get("kind") == "upload"}
         ok, failed, new, reused = 0, 0, 0, 0
         for name, path, size in saved:

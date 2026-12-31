@@ -2,7 +2,7 @@
 
 import { api, ApiError, errMsg } from "./api.js";
 import { icon } from "./icons.js";
-import { copyText, fmtDur, fmtSize, h, kids } from "./util.js";
+import { copyText, fmtDur, fmtSize, h, kids, splitPath } from "./util.js";
 import { setState, state } from "./state.js";
 import { toast } from "./toast.js";
 
@@ -149,41 +149,84 @@ export function dialogGroupDelete(g) {
 }
 
 /* ------------------------------------------------------------------ 上传 */
+/** 递归读取拖放进来的文件/文件夹（DataTransferItemEntry），返回 [{ file, path }] */
+async function entriesToItems(items) {
+  const out = [];
+  async function walk(entry, prefix) {
+    if (!entry) return;
+    if (entry.isFile) {
+      const file = await new Promise((res) => entry.file(res, () => res(null)));
+      if (file) out.push({ file, path: prefix + file.name });
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      let batch;
+      do {  // readEntries 每次最多返回 100 个，要读到空数组为止
+        batch = await new Promise((res) => reader.readEntries(res, () => res([])));
+        await Promise.all(batch.map((c) => walk(c, `${prefix}${entry.name}/`)));
+      } while (batch.length);
+    }
+  }
+  const entries = items.map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null));
+  await Promise.all(entries.map((e) => walk(e, "")));
+  return out;
+}
+
+/** <input webkitdirectory> 选中的文件自带 webkitRelativePath（"文件夹/子目录/文件"） */
+function pickedToItems(fileList) {
+  return [...fileList].map((f) => ({ file: f, path: f.webkitRelativePath || f.name }));
+}
+
+function enterToClick(e) {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); }
+}
+
 export function dialogUpload() {
   const groupId = state.selectedGroup;
   const input = h("input", { type: "file", multiple: true, accept: ACCEPT });
-  const zone = h("label", { class: "dropzone" }, icon("upload", 22), h("div", {}, "把文件拖到这里，或点击选择"), h("div", { class: "muted", style: { fontSize: 12, marginTop: 4 } }, "txt / md / pdf / docx / 各类代码文件，可多选"), input);
+  const dirInput = h("input", { type: "file", multiple: true, webkitdirectory: true, directory: true });
+  const zone = h("div", { class: "dropzone", role: "button", tabindex: 0, title: "点击选择文件", onclick: () => input.click(), onkeydown: enterToClick }, icon("upload", 22), h("div", {}, "把文件或文件夹拖到这里，或点击选择文件"), h("div", { class: "muted", style: { fontSize: 12, marginTop: 4 } }, "txt / md / pdf / docx / 各类代码文件，保留文件夹内的目录结构"));
+  const pickFiles = h("button", { class: "btn", onclick: (e) => { e.preventDefault(); input.click(); } }, icon("plus", 15), "选择文件");
+  const pickDir = h("button", { class: "btn", onclick: (e) => { e.preventDefault(); dirInput.click(); } }, icon("folder", 15), "选择文件夹");
   const list = h("div", { class: "filelist" });
   const group = groupSelect(groupId);
   const total = h("span", { class: "muted" });
   const ok = h("button", { class: "btn btn--primary", onclick: submit, disabled: true }, icon("upload"), "开始入库");
-  const m = modal({ title: "上传文档", body: [zone, list, total, field("入库到分组", group)], footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok] });
-  let files = [];
+  const m = modal({ title: "上传文档", body: [zone, h("div", { style: { display: "flex", gap: 8, marginBottom: 10 } }, pickFiles, pickDir), list, total, field("入库到分组", group, "会按这个分组的导入规则过滤；文件夹的目录结构会保留在文档名里（如 Services/PayService.cs）")], footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok] });
+  m.el.append(dirInput, input);  // 隐藏的两个选择器，必须挂在文档里才能弹出系统对话框
+  let items = [];  // [{ file, path }]
   const limits = state.stats?.limits || {};
   const rate = state.stats?.rate;
   const est = (f) => (rate ? fmtDur(Math.round(f.size / 900 / rate)) : null);
   function render() {
-    list.replaceChildren(...files.map((f, i) => {
-      const large = f.size > (limits.large_mb || 1) * 1048576;
-      return h("div", { class: "f" + (large ? " large" : ""), title: f.name },
-        h("span", {}, f.name), h("span", { class: "sz" }, fmtSize(f.size)),
-        large ? h("span", { class: "est" }, `约 ${Math.max(1, Math.round(f.size / 900))} 段${est(f) ? "，" + est(f) : ""}`) : h("button", { class: "icon-btn", style: { width: 26, height: 26 }, onclick: () => { files.splice(i, 1); render(); } }, icon("x", 14)));
+    list.replaceChildren(...items.map((it, i) => {
+      const large = it.file.size > (limits.large_mb || 1) * 1048576;
+      const { dir, file } = splitPath(it.path);
+      return h("div", { class: "f" + (large ? " large" : ""), title: it.path },
+        h("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, dir ? h("span", { class: "muted" }, dir) : null, file), h("span", { class: "sz" }, fmtSize(it.file.size)),
+        large ? h("span", { class: "est" }, `约 ${Math.max(1, Math.round(it.file.size / 900))} 段${est(it.file) ? "，" + est(it.file) : ""}`) : h("button", { class: "icon-btn", style: { width: 26, height: 26 }, onclick: () => { items.splice(i, 1); render(); } }, icon("x", 14)));
     }));
-    total.textContent = files.length ? `共 ${files.length} 个文件，${fmtSize(files.reduce((s, f) => s + f.size, 0))}${rate ? "" : "（首次入库后才能估算耗时）"}` : "";
-    ok.disabled = !files.length;
+    const folders = new Set(items.map((it) => it.path.split("/").slice(0, -1).join("/")));
+    total.textContent = items.length ? `共 ${items.length} 个文件${folders.size ? `，来自 ${folders.size} 个目录` : ""}，${fmtSize(items.reduce((s, it) => s + it.file.size, 0))}${rate ? "" : "（首次入库后才能估算耗时）"}` : "";
+    ok.disabled = !items.length;
   }
   const add = (list0) => {
-    for (const f of list0) if (!files.some((x) => x.name === f.name && x.size === f.size)) files.push(f);
+    for (const it of list0) if (!items.some((x) => x.path === it.path && x.file.size === it.file.size)) items.push(it);
+    items.sort((a, b) => a.path.localeCompare(b.path));
     render();
   };
-  input.addEventListener("change", () => { add([...input.files]); input.value = ""; });
+  input.addEventListener("change", () => { add(pickedToItems(input.files)); input.value = ""; });
+  dirInput.addEventListener("change", () => { add(pickedToItems(dirInput.files)); dirInput.value = ""; });
   zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
   zone.addEventListener("dragleave", () => zone.classList.remove("over"));
-  zone.addEventListener("drop", (e) => { e.preventDefault(); zone.classList.remove("over"); add([...e.dataTransfer.files]); });
+  zone.addEventListener("drop", async (e) => {
+    e.preventDefault(); zone.classList.remove("over");
+    const its = e.dataTransfer.items && e.dataTransfer.items.length ? await entriesToItems([...e.dataTransfer.items]) : pickedToItems(e.dataTransfer.files);
+    add(its);
+  });
   async function submit() {
     ok.disabled = true;
     try {
-      const job = await api.upload(files, group.value);
+      const job = await api.upload(items, group.value);
       toast("已加入后台任务，入库期间可以继续使用", "ok");
       window.dispatchEvent(new CustomEvent("kb:job", { detail: job }));
       m.close();
