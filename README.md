@@ -25,6 +25,21 @@ docker compose logs -f txtai
 
 升级代码并重建容器后，在侧栏左下角「接入」对话框的「版本」一栏能看到**界面版本号**（如 `界面 v16`，与仓库 `static/index.html` 里的 `v=N` 一致），用它确认浏览器拿到的是新界面。
 
+### 升级与离线更新
+
+```bash
+cd <项目目录>
+git pull                        # 拉取最新代码
+docker compose up -d --build    # 必须带 --build：代码是打进镜像的，只 restart / up -d 不会更新代码
+```
+
+升级后按 Ctrl+F5 刷新页面，到「接入」里核对界面版本号。如果还是旧版，先看 `git log --oneline -1` 是不是最新提交——**NAS 连不上 GitHub 时 `git pull` 会报错，而容器照常运行旧代码**，看起来就像“部署了但没变化”。这种情况用离线更新包：在能访问 GitHub 的电脑上执行 `git archive --format=zip -o txtai-ui.zip main`（或下载仓库 ZIP），拷到 NAS 的项目目录后：
+
+```bash
+unzip -o txtai-ui.zip           # 只覆盖代码文件，不会动 .env / data / models / projects
+docker compose up -d --build
+```
+
 `docker-compose.yml` 只保留结构定义（镜像、端口、卷挂载），所有可调参数都在 `.env`：compose 会自动把它注入容器环境，并用于文件内的 `${VAR}` 替换。`.env` 含密码、已被 `.gitignore` 排除，仓库只提交 `.env.example` 模板；升级代码后 `git pull` 不会碰你的 `.env`，若模板新增了变量，对照 `.env.example` 补充即可。
 
 ### 构建加速：依赖离线包（可选）
