@@ -176,22 +176,25 @@ function pickedToItems(fileList) {
   return [...fileList].map((f) => ({ file: f, path: f.webkitRelativePath || f.name }));
 }
 
-function enterToClick(e) {
-  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); }
-}
-
 export function dialogUpload() {
   const groupId = state.selectedGroup;
   const input = h("input", { type: "file", multiple: true, accept: ACCEPT });
   const dirInput = h("input", { type: "file", multiple: true, webkitdirectory: true, directory: true });
-  const zone = h("div", { class: "dropzone", role: "button", tabindex: 0, title: "点击选择文件", onclick: () => input.click(), onkeydown: enterToClick }, icon("upload", 22), h("div", {}, "把文件或文件夹拖到这里，或点击选择文件"), h("div", { class: "muted", style: { fontSize: 12, marginTop: 4 } }, "txt / md / pdf / docx / 各类代码文件，保留文件夹内的目录结构"));
-  const pickFiles = h("button", { class: "btn", onclick: (e) => { e.preventDefault(); input.click(); } }, icon("plus", 15), "选择文件");
-  const pickDir = h("button", { class: "btn", onclick: (e) => { e.preventDefault(); dirInput.click(); } }, icon("folder", 15), "选择文件夹");
+  // 两个选择按钮放在拖放区内部：未选文件时是大块提示区，选了之后拖放区收成一行，把高度让给文件列表。
+  // 点按钮要拦住冒泡，否则拖放区的 onclick 会再弹一次「选择文件」框
+  const pick = (target) => (e) => { e.preventDefault(); e.stopPropagation(); target.click(); };
+  const pickFiles = h("button", { class: "btn", onclick: pick(input) }, icon("file", 15), "选择文件");
+  const pickDir = h("button", { class: "btn", onclick: pick(dirInput) }, icon("folder", 15), "选择文件夹");
+  const actions = h("div", { class: "dropzone__actions" }, pickFiles, pickDir);
+  const hero = h("div", { class: "dropzone__hero" }, icon("upload", 22), h("div", {}, "把文件或文件夹拖到这里"),
+    h("div", { class: "muted", style: { fontSize: 12, marginTop: 4 } }, "txt / md / pdf / docx / 各类代码文件，保留文件夹内的目录结构"), actions);
+  const bar = h("div", { class: "dropzone__bar" }, icon("upload", 16), h("span", {}, "拖放更多文件或文件夹到此处，或"));
+  const zone = h("div", { class: "dropzone", onclick: () => input.click() }, hero, bar);
   const list = h("div", { class: "filelist" });
   const group = groupSelect(groupId);
-  const total = h("span", { class: "muted" });
+  const total = h("div", { class: "upload-total", hidden: true });
   const ok = h("button", { class: "btn btn--primary", onclick: submit, disabled: true }, icon("upload"), "开始入库");
-  const m = modal({ title: "上传文档", body: [zone, h("div", { style: { display: "flex", gap: 8, marginBottom: 10 } }, pickFiles, pickDir), list, total, field("入库到分组", group, "会按这个分组的导入规则过滤；文件夹的目录结构会保留在文档名里（如 Services/PayService.cs）")], footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok] });
+  const m = modal({ title: "上传文档", body: [zone, list, total, field("入库到分组", group, "会按这个分组的导入规则过滤；文件夹的目录结构会保留在文档名里（如 Services/PayService.cs）")], footer: [h("button", { class: "btn", onclick: () => m.close() }, "取消"), ok] });
   m.el.append(dirInput, input);  // 隐藏的两个选择器，必须挂在文档里才能弹出系统对话框
   let items = [];  // [{ file, path }]
   const limits = state.stats?.limits || {};
@@ -205,9 +208,16 @@ export function dialogUpload() {
         h("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, dir ? h("span", { class: "muted" }, dir) : null, file), h("span", { class: "sz" }, fmtSize(it.file.size)),
         large ? h("span", { class: "est" }, `约 ${Math.max(1, Math.round(it.file.size / 900))} 段${est(it.file) ? "，" + est(it.file) : ""}`) : h("button", { class: "icon-btn", style: { width: 26, height: 26 }, onclick: () => { items.splice(i, 1); render(); } }, icon("x", 14)));
     }));
-    const folders = new Set(items.map((it) => it.path.split("/").slice(0, -1).join("/")));
-    total.textContent = items.length ? `共 ${items.length} 个文件${folders.size ? `，来自 ${folders.size} 个目录` : ""}，${fmtSize(items.reduce((s, it) => s + it.file.size, 0))}${rate ? "" : "（首次入库后才能估算耗时）"}` : "";
-    ok.disabled = !items.length;
+    const has = items.length > 0;
+    zone.classList.toggle("has-items", has);
+    (has ? bar : hero).append(actions);  // 同一对按钮在「大块提示区」和「紧凑一行」之间搬动
+    pickFiles.classList.toggle("btn--sm", has);
+    pickDir.classList.toggle("btn--sm", has);
+    // 散文件的目录名是空串，不算目录
+    const folders = new Set(items.map((it) => it.path.split("/").slice(0, -1).join("/")).filter(Boolean));
+    total.hidden = !has;
+    total.textContent = has ? `共 ${items.length} 个文件${folders.size ? `，来自 ${folders.size} 个目录` : ""}，${fmtSize(items.reduce((s, it) => s + it.file.size, 0))}${rate ? "" : "（首次入库后才能估算耗时）"}` : "";
+    ok.disabled = !has;
   }
   const add = (list0) => {
     for (const it of list0) if (!items.some((x) => x.path === it.path && x.file.size === it.file.size)) items.push(it);
